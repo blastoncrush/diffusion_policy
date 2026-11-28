@@ -28,7 +28,7 @@ def main(checkpoint, output_dir, device):
     pathlib.Path(output_dir).mkdir(parents=True, exist_ok=True)
     
     # load checkpoint
-    payload = torch.load(open(checkpoint, 'rb'), pickle_module=dill)
+    payload = torch.load(open(checkpoint, 'rb'), pickle_module=dill, map_location='cpu')
     cfg = payload['cfg']
     cls = hydra.utils.get_class(cfg._target_)
     workspace = cls(cfg, output_dir=output_dir)

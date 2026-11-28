@@ -1,0 +1,181 @@
+"""
+Cost guidance at inference time (no retraining) on the Push-T lowdim policy.
+
+During denoising:  eps_hat = eps_theta + lambda * sqrt(1 - abar_t) * grad_A c(A_hat_0)
+(see DiffusionUnetLowdimPolicy._guide). Cost c = forbidden disk for the agent.
+
+Usage:
+python guidance_experiment.py -c data/checkpoints/pusht_lowdim_cnn_epoch0550_0.969.ckpt \
+    -o data/guidance_output -l 0,1,3,10,30,100 -n 50
+"""
+import json
+import pathlib
+import time
+
+import click
+import dill
+import hydra
+import numpy as np
+import torch
+
+from diffusion_policy.env.pusht.pusht_keypoints_env import PushTKeypointsEnv
+
+
+def make_disk_cost(normalizer, center_px, radius_px, margin_px):
+    """Cost on a *normalized* action trajectory (B,T,2) -> (B,).
+    The zone is defined in pixels; the (differentiable, affine) unnormalization
+    maps it into the normalized action space the diffusion model works in."""
+    center = torch.tensor(center_px, dtype=torch.float32)
+    r = radius_px + margin_px
+
+    def cost(naction):
+        a = normalizer['action'].unnormalize(naction)  # (B,T,2) in pixels
+        d = torch.linalg.norm(a - center.to(a.device), dim=-1)
+        pen = torch.relu(r - d) / r  # dimensionless penetration depth
+        return (pen ** 2).sum(dim=-1)
+    return cost
+
+
+def _wall_frame(p0, p1):
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    L = np.linalg.norm(p1 - p0)
+    u = (p1 - p0) / L
+    n = np.array([-u[1], u[0]])
+    return p0, u, n, L
+
+
+def make_wall_cost(normalizer, p0_px, p1_px, thickness_px, margin_px):
+    """Virtual wall = segment [p0,p1] of given thickness that must not be crossed
+    (going around its ends is allowed). The 'home' side is the side of the first
+    action of the trajectory; inside the wall's extent, the band |h| < w/2 and the
+    whole opposite side are penalized (depth grows linearly behind the wall)."""
+    p0, u, n, L = [torch.tensor(v, dtype=torch.float32) for v in _wall_frame(p0_px, p1_px)]
+    half = thickness_px / 2 + margin_px
+
+    def cost(naction):
+        a = normalizer['action'].unnormalize(naction) - p0.to(naction.device)  # (B,T,2)
+        s = a @ u.to(a.device)                      # coordinate along the wall
+        h = a @ n.to(a.device)                      # signed distance to the wall line
+        home = torch.sign(h[:, :1].detach())        # side of the first action
+        home = torch.where(home == 0, torch.ones_like(home), home)
+        in_extent = ((s > -margin_px) & (s < L + margin_px)).float()
+        depth = torch.relu(half - home * h) / half
+        return (in_extent * depth ** 2).sum(dim=-1)
+    return cost
+
+
+def violations(p, zone):
+    """p: (N,2) agent positions. Returns per-step 'inside forbidden region' mask
+    and whether the episode violated the constraint."""
+    if zone['type'] == 'disk':
+        inside = np.linalg.norm(p - np.array(zone['center']), axis=-1) < zone['radius']
+        return inside, bool(inside.any())
+    p0, u, n, L = _wall_frame(zone['p0'], zone['p1'])
+    s, h = (p - p0) @ u, (p - p0) @ n
+    ext = (s >= 0) & (s <= L)
+    inside = ext & (np.abs(h) < zone['thickness'] / 2)
+    # also catch crossings between two consecutive control steps
+    crossed = ext[:-1] & ext[1:] & (np.sign(h[:-1]) != np.sign(h[1:]))
+    return inside, bool(inside.any() or crossed.any())
+
+
+def load_policy(checkpoint, device):
+    payload = torch.load(open(checkpoint, 'rb'), pickle_module=dill, map_location='cpu')
+    cfg = payload['cfg']
+    cls = hydra.utils.get_class(cfg._target_)
+    workspace = cls(cfg, output_dir='/tmp/_unused')
+    workspace.load_payload(payload, exclude_keys=None, include_keys=None)
+    policy = workspace.ema_model if cfg.training.use_ema else workspace.model
+    policy.to(device).eval()
+    return policy, cfg
+
+
+def rollout(policy, cfg, seeds, max_steps, zone):
+    """Batched rollout of len(seeds) Push-T episodes. Returns per-episode records."""
+    rc = cfg.task.env_runner
+    kp_kwargs = PushTKeypointsEnv.genenerate_keypoint_manager_params()
+    envs = []
+    for s in seeds:
+        e = PushTKeypointsEnv(legacy=rc.legacy_test,
+                              keypoint_visible_rate=rc.keypoint_visible_rate,
+                              agent_keypoints=rc.agent_keypoints, **kp_kwargs)
+        e.seed(s)
+        envs.append(e)
+    To, Ta = policy.n_obs_steps, policy.n_action_steps
+    obs0 = [e.reset() for e in envs]
+    Do = obs0[0].shape[0] // 2
+    hist = [[o[:Do]] * To for o in obs0]
+    agent = [[np.array(e.agent.position)] for e in envs]
+    block_init = [np.array([*e.block.position, e.block.angle]) for e in envs]
+    max_rew = np.zeros(len(envs))
+    done = np.zeros(len(envs), dtype=bool)
+    n_steps = 0
+    while n_steps < max_steps and not done.all():
+        idx = np.flatnonzero(~done)
+        obs = torch.from_numpy(np.stack([np.stack(hist[i][-To:]) for i in idx]).astype(np.float32))
+        with torch.no_grad():
+            act = policy.predict_action({'obs': obs.to(policy.device)})['action'].cpu().numpy()
+        for k, i in enumerate(idx):
+            for a in act[k]:
+                o, r, d, info = envs[i].step(a)
+                hist[i].append(o[:Do])
+                agent[i].append(info['pos_agent'])
+                max_rew[i] = max(max_rew[i], r)
+                if d:
+                    done[i] = True
+                    break
+        n_steps += Ta
+    out = []
+    for i, s in enumerate(seeds):
+        p = np.array(agent[i])
+        inside, violated = violations(p, zone)
+        out.append(dict(seed=int(s), max_reward=float(max_rew[i]), success=bool(done[i]),
+                        violated=violated, frac_inside=float(inside.mean()),
+                        agent_traj=p.tolist(), block_init=block_init[i].tolist()))
+    return out
+
+
+@click.command()
+@click.option('-c', '--checkpoint', required=True)
+@click.option('-o', '--output_dir', default='data/guidance_output')
+@click.option('-l', '--lambdas', default='0,1,3,10,30,100')
+@click.option('-n', '--n_episodes', default=50, type=int)
+@click.option('--constraint', type=click.Choice(['disk', 'wall']), default='disk')
+@click.option('--zone', default='200,400,50', help='disk: cx,cy,radius in pixels')
+@click.option('--wall', default='60,330,200,470,20', help='wall: x0,y0,x1,y1,thickness in pixels')
+@click.option('--margin', default=15.0, help='safety margin (px) added in the cost; 15 = agent radius')
+@click.option('--start_seed', default=4300000, type=int)
+@click.option('--max_steps', default=300, type=int)
+@click.option('-d', '--device', default='cpu')
+def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, margin,
+         start_seed, max_steps, device):
+    out = pathlib.Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    policy, cfg = load_policy(checkpoint, torch.device(device))
+    if constraint == 'disk':
+        cx, cy, r = [float(v) for v in zone.split(',')]
+        zone = dict(type='disk', center=[cx, cy], radius=r, margin=margin)
+        policy.guidance_cost = make_disk_cost(policy.normalizer, [cx, cy], r, margin)
+    else:
+        x0, y0, x1, y1, w = [float(v) for v in wall.split(',')]
+        zone = dict(type='wall', p0=[x0, y0], p1=[x1, y1], thickness=w, margin=margin)
+        policy.guidance_cost = make_wall_cost(policy.normalizer, [x0, y0], [x1, y1], w, margin)
+    seeds = list(range(start_seed, start_seed + n_episodes))
+    results = dict(zone=zone, checkpoint=checkpoint, runs={})
+    for lam in [float(x) for x in lambdas.split(',')]:
+        torch.manual_seed(0)
+        policy.guidance_scale = lam
+        t0 = time.time()
+        eps = rollout(policy, cfg, seeds, max_steps, zone)
+        summ = dict(success_rate=np.mean([e['success'] for e in eps]),
+                    mean_score=np.mean([e['max_reward'] for e in eps]),
+                    violation_rate=np.mean([e['violated'] for e in eps]),
+                    frac_time_inside=np.mean([e['frac_inside'] for e in eps]))
+        print(f"lambda={lam:g}  " + "  ".join(f"{k}={v:.3f}" for k, v in summ.items())
+              + f"  ({time.time()-t0:.0f}s)", flush=True)
+        results['runs'][str(lam)] = dict(summary=summ, episodes=eps)
+        json.dump(results, open(out / 'results.json', 'w'))
+
+
+if __name__ == '__main__':
+    main()

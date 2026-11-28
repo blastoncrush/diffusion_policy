@@ -54,7 +54,21 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
         if num_inference_steps is None:
             num_inference_steps = noise_scheduler.config.num_train_timesteps
         self.num_inference_steps = num_inference_steps
-    
+
+        # cost guidance: guidance_cost maps a *normalized* action trajectory
+        # (B,T,Da) to a per-sample cost (B,). Disabled by default.
+        self.guidance_cost = None
+        self.guidance_scale = 0.0
+
+    def _guide(self, eps, x_t, t):
+        abar = self.noise_scheduler.alphas_cumprod[t].to(x_t.device, x_t.dtype)
+        with torch.enable_grad():
+            # cost evaluated on the predicted clean trajectory (eps held fixed)
+            x0 = ((x_t - (1 - abar).sqrt() * eps) / abar.sqrt()).detach().requires_grad_(True)
+            cost = self.guidance_cost(x0[..., :self.action_dim]).sum()
+            grad, = torch.autograd.grad(cost, x0)
+        return eps + self.guidance_scale * (1 - abar).sqrt() * grad
+
     # ========= inference  ============
     def conditional_sample(self, 
             condition_data, condition_mask,
@@ -77,11 +91,16 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
 
         for t in scheduler.timesteps:
             # 1. apply conditioning
-            trajectory[condition_mask] = condition_data[condition_mask]
+            trajectory = torch.where(condition_mask, condition_data, trajectory)
 
             # 2. predict model output
-            model_output = model(trajectory, t, 
+            model_output = model(trajectory, t,
                 local_cond=local_cond, global_cond=global_cond)
+
+            # 2b. cost guidance (no retraining): eps <- eps + lambda * sqrt(1-abar_t) * grad c(x0_hat)
+            # i.e. score <- score - lambda * grad c, as in classifier guidance.
+            if self.guidance_cost is not None and self.guidance_scale > 0:
+                model_output = self._guide(model_output, trajectory, t)
 
             # 3. compute previous image: x_t -> x_t-1
             trajectory = scheduler.step(
@@ -91,7 +110,7 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
                 ).prev_sample
         
         # finally make sure conditioning is enforced
-        trajectory[condition_mask] = condition_data[condition_mask]        
+        trajectory = torch.where(condition_mask, condition_data, trajectory)        
 
         return trajectory
 
