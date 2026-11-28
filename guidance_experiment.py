@@ -7,6 +7,8 @@ During denoising:  eps_hat = eps_theta + lambda * sqrt(1 - abar_t) * grad_A c(A_
 Usage:
 python guidance_experiment.py -c data/checkpoints/pusht_lowdim_cnn_epoch0550_0.969.ckpt \
     -o data/guidance_output -l 0,1,3,10,30,100 -n 50
+Variants: --margin 25 (larger safety margin), --final_proj 5 (post-hoc projection),
+--best_of_k 16 (keep the lowest-cost of 16 samples); they can be combined.
 """
 import json
 import pathlib
@@ -21,19 +23,38 @@ import torch
 from diffusion_policy.env.pusht.pusht_keypoints_env import PushTKeypointsEnv
 
 
-def make_disk_cost(normalizer, center_px, radius_px, margin_px):
-    """Cost on a *normalized* action trajectory (B,T,2) -> (B,).
-    The zone is defined in pixels; the (differentiable, affine) unnormalization
-    maps it into the normalized action space the diffusion model works in."""
+def disk_cost_px(center_px, radius_px, margin_px):
+    """Cost on an action trajectory in *pixels* (B,T,2) -> (B,). Returns (cost, scale)."""
     center = torch.tensor(center_px, dtype=torch.float32)
     r = radius_px + margin_px
 
-    def cost(naction):
-        a = normalizer['action'].unnormalize(naction)  # (B,T,2) in pixels
+    def cost(a):
         d = torch.linalg.norm(a - center.to(a.device), dim=-1)
         pen = torch.relu(r - d) / r  # dimensionless penetration depth
         return (pen ** 2).sum(dim=-1)
-    return cost
+    return cost, r
+
+
+def to_normalized(normalizer, cost_px):
+    """The zone is defined in pixels; the (differentiable, affine) unnormalization
+    maps it into the normalized action space the diffusion model works in."""
+    return lambda naction: cost_px(normalizer['action'].unnormalize(naction))
+
+
+def make_projector(normalizer, cost_px, scale, n_steps):
+    """Post-hoc projection after the last denoising step: a few gradient steps on
+    the cost, in pixel space. With c = sum (pen/scale)^2, the step size scale^2/2
+    moves each penetrating waypoint by exactly its penetration depth (Newton-like),
+    so a handful of steps is enough; waypoints outside the zone are untouched."""
+    def project(naction):
+        a = normalizer['action'].unnormalize(naction).detach()
+        for _ in range(n_steps):
+            with torch.enable_grad():
+                a.requires_grad_(True)
+                g, = torch.autograd.grad(cost_px(a).sum(), a)
+            a = (a - 0.5 * scale ** 2 * g).detach()
+        return normalizer['action'].normalize(a)
+    return project
 
 
 def _wall_frame(p0, p1):
@@ -44,16 +65,17 @@ def _wall_frame(p0, p1):
     return p0, u, n, L
 
 
-def make_wall_cost(normalizer, p0_px, p1_px, thickness_px, margin_px):
+def wall_cost_px(p0_px, p1_px, thickness_px, margin_px):
     """Virtual wall = segment [p0,p1] of given thickness that must not be crossed
     (going around its ends is allowed). The 'home' side is the side of the first
     action of the trajectory; inside the wall's extent, the band |h| < w/2 and the
-    whole opposite side are penalized (depth grows linearly behind the wall)."""
+    whole opposite side are penalized (depth grows linearly behind the wall).
+    Cost on pixel trajectories (B,T,2) -> (B,). Returns (cost, scale)."""
     p0, u, n, L = [torch.tensor(v, dtype=torch.float32) for v in _wall_frame(p0_px, p1_px)]
     half = thickness_px / 2 + margin_px
 
-    def cost(naction):
-        a = normalizer['action'].unnormalize(naction) - p0.to(naction.device)  # (B,T,2)
+    def cost(a):
+        a = a - p0.to(a.device)
         s = a @ u.to(a.device)                      # coordinate along the wall
         h = a @ n.to(a.device)                      # signed distance to the wall line
         home = torch.sign(h[:, :1].detach())        # side of the first action
@@ -61,7 +83,7 @@ def make_wall_cost(normalizer, p0_px, p1_px, thickness_px, margin_px):
         in_extent = ((s > -margin_px) & (s < L + margin_px)).float()
         depth = torch.relu(half - home * h) / half
         return (in_extent * depth ** 2).sum(dim=-1)
-    return cost
+    return cost, half
 
 
 def violations(p, zone):
@@ -131,8 +153,24 @@ def rollout(policy, cfg, seeds, max_steps, zone):
         inside, violated = violations(p, zone)
         out.append(dict(seed=int(s), max_reward=float(max_rew[i]), success=bool(done[i]),
                         violated=violated, frac_inside=float(inside.mean()),
+                        start_inside=bool(inside[0]),
                         agent_traj=p.tolist(), block_init=block_init[i].tolist()))
     return out
+
+
+def summarize(eps):
+    """success_noviol = task solved AND constraint never violated (the metric that
+    matters). *_feasible: same, excluding episodes where the agent starts inside the
+    forbidden region (violation unavoidable)."""
+    feas = [e for e in eps if not e.get('start_inside', False)] or eps
+    ok = lambda e: e['success'] and not e['violated']
+    return dict(success_rate=np.mean([e['success'] for e in eps]),
+                mean_score=np.mean([e['max_reward'] for e in eps]),
+                violation_rate=np.mean([e['violated'] for e in eps]),
+                frac_time_inside=np.mean([e['frac_inside'] for e in eps]),
+                success_noviol=np.mean([ok(e) for e in eps]),
+                violation_rate_feasible=np.mean([e['violated'] for e in feas]),
+                success_noviol_feasible=np.mean([ok(e) for e in feas]))
 
 
 @click.command()
@@ -146,31 +184,37 @@ def rollout(policy, cfg, seeds, max_steps, zone):
 @click.option('--margin', default=15.0, help='safety margin (px) added in the cost; 15 = agent radius')
 @click.option('--start_seed', default=4300000, type=int)
 @click.option('--max_steps', default=300, type=int)
+@click.option('--final_proj', default=0, type=int,
+              help='number of post-hoc projection steps on the cost after denoising (0 = off)')
+@click.option('--best_of_k', default=1, type=int,
+              help='sample K trajectories per observation and keep the lowest-cost one')
 @click.option('-d', '--device', default='cpu')
 def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, margin,
-         start_seed, max_steps, device):
+         start_seed, max_steps, final_proj, best_of_k, device):
     out = pathlib.Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     policy, cfg = load_policy(checkpoint, torch.device(device))
     if constraint == 'disk':
         cx, cy, r = [float(v) for v in zone.split(',')]
         zone = dict(type='disk', center=[cx, cy], radius=r, margin=margin)
-        policy.guidance_cost = make_disk_cost(policy.normalizer, [cx, cy], r, margin)
+        cost_px, scale = disk_cost_px([cx, cy], r, margin)
     else:
         x0, y0, x1, y1, w = [float(v) for v in wall.split(',')]
         zone = dict(type='wall', p0=[x0, y0], p1=[x1, y1], thickness=w, margin=margin)
-        policy.guidance_cost = make_wall_cost(policy.normalizer, [x0, y0], [x1, y1], w, margin)
+        cost_px, scale = wall_cost_px([x0, y0], [x1, y1], w, margin)
+    policy.guidance_cost = to_normalized(policy.normalizer, cost_px)
+    if final_proj > 0:
+        policy.guidance_project = make_projector(policy.normalizer, cost_px, scale, final_proj)
+    policy.best_of_k = best_of_k
     seeds = list(range(start_seed, start_seed + n_episodes))
-    results = dict(zone=zone, checkpoint=checkpoint, runs={})
+    results = dict(zone=zone, checkpoint=checkpoint, runs={},
+                   method=dict(margin=margin, final_proj=final_proj, best_of_k=best_of_k))
     for lam in [float(x) for x in lambdas.split(',')]:
         torch.manual_seed(0)
         policy.guidance_scale = lam
         t0 = time.time()
         eps = rollout(policy, cfg, seeds, max_steps, zone)
-        summ = dict(success_rate=np.mean([e['success'] for e in eps]),
-                    mean_score=np.mean([e['max_reward'] for e in eps]),
-                    violation_rate=np.mean([e['violated'] for e in eps]),
-                    frac_time_inside=np.mean([e['frac_inside'] for e in eps]))
+        summ = summarize(eps)
         print(f"lambda={lam:g}  " + "  ".join(f"{k}={v:.3f}" for k, v in summ.items())
               + f"  ({time.time()-t0:.0f}s)", flush=True)
         results['runs'][str(lam)] = dict(summary=summ, episodes=eps)

@@ -59,6 +59,12 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
         # (B,T,Da) to a per-sample cost (B,). Disabled by default.
         self.guidance_cost = None
         self.guidance_scale = 0.0
+        # optional post-hoc projection: callable mapping a normalized action
+        # trajectory (B,T,Da) to a corrected one, applied after the last
+        # denoising step (where sqrt(1-abar_t) -> 0 and guidance vanishes).
+        self.guidance_project = None
+        # best-of-K: draw K samples per observation, keep the lowest-cost one.
+        self.best_of_k = 1
 
     def _guide(self, eps, x_t, t):
         abar = self.noise_scheduler.alphas_cumprod[t].to(x_t.device, x_t.dtype)
@@ -110,7 +116,13 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
                 ).prev_sample
         
         # finally make sure conditioning is enforced
-        trajectory = torch.where(condition_mask, condition_data, trajectory)        
+        trajectory = torch.where(condition_mask, condition_data, trajectory)
+
+        # 4. optional projection of the actions onto the feasible set
+        if self.guidance_project is not None:
+            Da = self.action_dim
+            proj = self.guidance_project(trajectory[..., :Da].detach())
+            trajectory = torch.cat([proj, trajectory[..., Da:]], dim=-1)
 
         return trajectory
 
@@ -161,14 +173,21 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
             cond_data[:,:To,Da:] = nobs[:,:To]
             cond_mask[:,:To,Da:] = True
 
-        # run sampling
+        # run sampling (best-of-K: K samples per observation, keep min cost)
+        K = self.best_of_k if self.guidance_cost is not None else 1
+        rep = lambda x: None if x is None else x.repeat_interleave(K, dim=0)
         nsample = self.conditional_sample(
-            cond_data, 
-            cond_mask,
-            local_cond=local_cond,
-            global_cond=global_cond,
+            rep(cond_data),
+            rep(cond_mask),
+            local_cond=rep(local_cond),
+            global_cond=rep(global_cond),
             **self.kwargs)
-        
+        if K > 1:
+            with torch.no_grad():
+                cost = self.guidance_cost(nsample[..., :Da]).view(B, K)
+            best = cost.argmin(dim=1)
+            nsample = nsample.view(B, K, *nsample.shape[1:])[torch.arange(B, device=device), best]
+
         # unnormalize prediction
         naction_pred = nsample[...,:Da]
         action_pred = self.normalizer['action'].unnormalize(naction_pred)
