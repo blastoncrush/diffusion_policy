@@ -8,7 +8,8 @@ Usage:
 python guidance_experiment.py -c data/checkpoints/pusht_lowdim_cnn_epoch0550_0.969.ckpt \
     -o data/guidance_output -l 0,1,3,10,30,100 -n 50
 Variants: --margin 25 (larger safety margin), --final_proj 5 (post-hoc projection),
---best_of_k 16 (keep the lowest-cost of 16 samples); they can be combined.
+--best_of_k 16 (keep the lowest-cost of 16 samples), --pd_aware (cost on the PD-tracked
+agent path), --n_action_steps 4 (replan more often); they can be combined.
 """
 import json
 import pathlib
@@ -55,6 +56,52 @@ def make_projector(normalizer, cost_px, scale, n_steps):
             a = (a - 0.5 * scale ** 2 * g).detach()
         return normalizer['action'].normalize(a)
     return project
+
+
+def pd_matrices(n_act, k_p=100.0, k_v=20.0, sim_hz=100, control_hz=10):
+    """Push-T moves the (kinematic) agent with a PD controller towards each action,
+    integrated with semi-implicit Euler over sim_hz/control_hz substeps
+    (pusht_env.py: v += dt*(k_p*(a-p) - k_v*v); p += dt*v). This is linear, so every
+    substep position is  A @ actions + P * p0 + V * v0  (per axis). Returns A (N,n_act),
+    P (N,), V (N,) with N = n_act * n_sub, computed by simulating basis inputs."""
+    n_sub, dt = sim_hz // control_hz, 1.0 / sim_hz
+
+    def sim(u, p, v):
+        out = []
+        for j in range(n_act):
+            for _ in range(n_sub):
+                v = v + dt * (k_p * (u[j] - p) - k_v * v)
+                p = p + dt * v
+                out.append(p)
+        return np.array(out)
+    zero = np.zeros(n_act)
+    A = np.stack([sim(np.eye(n_act)[j], 0.0, 0.0) for j in range(n_act)], axis=1)
+    return (torch.tensor(A, dtype=torch.float32), torch.tensor(sim(zero, 1.0, 0.0), dtype=torch.float32),
+            torch.tensor(sim(zero, 0.0, 1.0), dtype=torch.float32), n_sub)
+
+
+class PDAwareCost:
+    """Evaluates the pixel cost on the positions the agent will *actually* go through
+    (PD tracking simulated from its current position/velocity) instead of on the
+    commanded waypoints. `start` = index of the first action executed by the env."""
+    def __init__(self, cost_px, horizon, start):
+        self.cost_px, self.start = cost_px, start
+        self.A, self.P, self.V, self.n_sub = pd_matrices(horizon - start)
+        self.p0 = self.v0 = None
+
+    def set_state(self, p0, v0):  # (B,2) agent position / velocity, in pixels
+        self.p0 = torch.as_tensor(np.asarray(p0), dtype=torch.float32)
+        self.v0 = torch.as_tensor(np.asarray(v0), dtype=torch.float32)
+
+    def __call__(self, a):
+        a = a[:, self.start:]
+        dev = a.device
+        k = a.shape[0] // self.p0.shape[0]  # best-of-K repeats each observation k times
+        p0 = self.p0.to(dev).repeat_interleave(k, 0)
+        v0 = self.v0.to(dev).repeat_interleave(k, 0)
+        pos = (torch.einsum('nj,bjd->bnd', self.A.to(dev), a)
+               + self.P.to(dev)[None, :, None] * p0[:, None] + self.V.to(dev)[None, :, None] * v0[:, None])
+        return self.cost_px(pos) / self.n_sub  # same scale as the per-waypoint cost
 
 
 def _wall_frame(p0, p1):
@@ -112,8 +159,9 @@ def load_policy(checkpoint, device):
     return policy, cfg
 
 
-def rollout(policy, cfg, seeds, max_steps, zone):
-    """Batched rollout of len(seeds) Push-T episodes. Returns per-episode records."""
+def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None):
+    """Batched rollout of len(seeds) Push-T episodes. Returns per-episode records.
+    state_hook(pos, vel) is called before each planning step with the agents' state."""
     rc = cfg.task.env_runner
     kp_kwargs = PushTKeypointsEnv.genenerate_keypoint_manager_params()
     envs = []
@@ -128,6 +176,7 @@ def rollout(policy, cfg, seeds, max_steps, zone):
     Do = obs0[0].shape[0] // 2
     hist = [[o[:Do]] * To for o in obs0]
     agent = [[np.array(e.agent.position)] for e in envs]
+    cmd = [[] for _ in envs]  # commanded (executed) actions
     block_init = [np.array([*e.block.position, e.block.angle]) for e in envs]
     max_rew = np.zeros(len(envs))
     done = np.zeros(len(envs), dtype=bool)
@@ -135,11 +184,15 @@ def rollout(policy, cfg, seeds, max_steps, zone):
     while n_steps < max_steps and not done.all():
         idx = np.flatnonzero(~done)
         obs = torch.from_numpy(np.stack([np.stack(hist[i][-To:]) for i in idx]).astype(np.float32))
+        if state_hook is not None:
+            state_hook([tuple(envs[i].agent.position) for i in idx],
+                       [tuple(envs[i].agent.velocity) for i in idx])
         with torch.no_grad():
             act = policy.predict_action({'obs': obs.to(policy.device)})['action'].cpu().numpy()
         for k, i in enumerate(idx):
             for a in act[k]:
                 o, r, d, info = envs[i].step(a)
+                cmd[i].append(np.array(a))
                 hist[i].append(o[:Do])
                 agent[i].append(info['pos_agent'])
                 max_rew[i] = max(max_rew[i], r)
@@ -150,11 +203,18 @@ def rollout(policy, cfg, seeds, max_steps, zone):
     out = []
     for i, s in enumerate(seeds):
         p = np.array(agent[i])
+        c = np.array(cmd[i]).reshape(-1, 2)
         inside, violated = violations(p, zone)
+        cmd_inside, cmd_violated = violations(c, zone) if len(c) > 1 else (np.zeros(len(c), bool), False)
+        # tracking-only violation: the agent is inside while the action it is tracking
+        # is not (agent_traj[k+1] is the position reached after command k)
+        tracking = bool((inside[1:] & ~cmd_inside).any()) if len(c) else False
         out.append(dict(seed=int(s), max_reward=float(max_rew[i]), success=bool(done[i]),
                         violated=violated, frac_inside=float(inside.mean()),
-                        start_inside=bool(inside[0]),
-                        agent_traj=p.tolist(), block_init=block_init[i].tolist()))
+                        start_inside=bool(inside[0]), cmd_violated=bool(cmd_violated),
+                        tracking_violation=tracking,
+                        agent_traj=p.tolist(), action_traj=c.tolist(),
+                        block_init=block_init[i].tolist()))
     return out
 
 
@@ -170,7 +230,10 @@ def summarize(eps):
                 frac_time_inside=np.mean([e['frac_inside'] for e in eps]),
                 success_noviol=np.mean([ok(e) for e in eps]),
                 violation_rate_feasible=np.mean([e['violated'] for e in feas]),
-                success_noviol_feasible=np.mean([ok(e) for e in feas]))
+                success_noviol_feasible=np.mean([ok(e) for e in feas]),
+                cmd_violation_rate=np.mean([e.get('cmd_violated', np.nan) for e in eps]),
+                tracking_only_rate=np.mean([e['violated'] and not e.get('cmd_violated', True)
+                                            for e in eps]))
 
 
 @click.command()
@@ -188,9 +251,13 @@ def summarize(eps):
               help='number of post-hoc projection steps on the cost after denoising (0 = off)')
 @click.option('--best_of_k', default=1, type=int,
               help='sample K trajectories per observation and keep the lowest-cost one')
+@click.option('--pd_aware', is_flag=True,
+              help='guidance cost on the PD-simulated agent positions instead of the waypoints')
+@click.option('--n_action_steps', default=None, type=int,
+              help='actions executed before replanning (checkpoint default: 8)')
 @click.option('-d', '--device', default='cpu')
 def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, margin,
-         start_seed, max_steps, final_proj, best_of_k, device):
+         start_seed, max_steps, final_proj, best_of_k, pd_aware, n_action_steps, device):
     out = pathlib.Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     policy, cfg = load_policy(checkpoint, torch.device(device))
@@ -202,18 +269,28 @@ def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, ma
         x0, y0, x1, y1, w = [float(v) for v in wall.split(',')]
         zone = dict(type='wall', p0=[x0, y0], p1=[x1, y1], thickness=w, margin=margin)
         cost_px, scale = wall_cost_px([x0, y0], [x1, y1], w, margin)
-    policy.guidance_cost = to_normalized(policy.normalizer, cost_px)
-    if final_proj > 0:
+    if n_action_steps is not None:
+        policy.n_action_steps = n_action_steps
+    state_hook = None
+    if pd_aware:
+        start = policy.n_obs_steps - 1 if policy.oa_step_convention else policy.n_obs_steps
+        pd_cost = PDAwareCost(cost_px, policy.horizon, start)
+        policy.guidance_cost = to_normalized(policy.normalizer, pd_cost)
+        state_hook = pd_cost.set_state
+    else:
+        policy.guidance_cost = to_normalized(policy.normalizer, cost_px)
+    if final_proj > 0:  # the projection always acts on the waypoints themselves
         policy.guidance_project = make_projector(policy.normalizer, cost_px, scale, final_proj)
     policy.best_of_k = best_of_k
     seeds = list(range(start_seed, start_seed + n_episodes))
     results = dict(zone=zone, checkpoint=checkpoint, runs={},
-                   method=dict(margin=margin, final_proj=final_proj, best_of_k=best_of_k))
+                   method=dict(margin=margin, final_proj=final_proj, best_of_k=best_of_k,
+                               pd_aware=pd_aware, n_action_steps=policy.n_action_steps))
     for lam in [float(x) for x in lambdas.split(',')]:
         torch.manual_seed(0)
         policy.guidance_scale = lam
         t0 = time.time()
-        eps = rollout(policy, cfg, seeds, max_steps, zone)
+        eps = rollout(policy, cfg, seeds, max_steps, zone, state_hook)
         summ = summarize(eps)
         print(f"lambda={lam:g}  " + "  ".join(f"{k}={v:.3f}" for k, v in summ.items())
               + f"  ({time.time()-t0:.0f}s)", flush=True)
