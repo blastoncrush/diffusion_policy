@@ -44,7 +44,7 @@ METHODS = {
     'wall': [('none', 'Sans contrainte', 'base'), ('pdproj0', 'Projection PD', 'proj'),
              ('la8h2', 'Sélection 24 pas', 'oracle'), ('lm8h2', 'Sélection 24 pas', 'learned')]}
 GALLERY = ['none', 'pdproj0', 'la8h2', 'lm8h2']
-SHORT = {'none': 'Sans contrainte', 'pdproj0': 'Projection PD',
+SHORT = {'none': 'Policy seule', 'pdproj0': 'Projection PD',
          'la8h2': 'Sélection · simulateur', 'lm8h2': 'Sélection · modèle appris'}
 TIME_CMAP = LinearSegmentedColormap.from_list('t', ['#bcd5f3', '#2a78d6', '#0d3a73'])
 plt.rcParams.update({'font.size': 9, 'axes.edgecolor': MUTED, 'axes.labelcolor': INK,
@@ -350,9 +350,19 @@ def pick_seeds(D, C, m, n=3):
     return [k[1] for k in sel[:n]]
 
 
-def fig_gallery(D, C, m, seeds, out):
-    cols = [c for c in GALLERY if D.get(C, c) is not None]
-    seeds = seeds or pick_seeds(D, C, m)
+def pick_clean(D, C, m, method='lm8h2', n=3):
+    """Initial conditions where the free policy violates and `method` succeeds cleanly
+    (successful violations first: same task outcome, but now without violation)."""
+    a, b = D.get(C, 'none'), D.get(C, method)
+    keys = [k for k in D.common(C, ['none', method]) if k[0] == m]
+    sv = [k for k in keys if outcome(a[k]) == 'SV' and outcome(b[k]) == 'SC']
+    fv = [k for k in keys if outcome(a[k]) == 'FV' and outcome(b[k]) == 'SC']
+    return [k[1] for k in (sv + fv)[:n]]
+
+
+def fig_gallery(D, C, m, seeds, out, cols=None):
+    cols = [c for c in (cols or GALLERY) if D.get(C, c) is not None]
+    seeds = seeds or (pick_seeds(D, C, m) if 'pdproj0' in cols else pick_clean(D, C, m, cols[-1]))
     fig, axes = plt.subplots(len(seeds), len(cols), figsize=(2.35 * len(cols), 2.45 * len(seeds) + 0.6),
                              squeeze=False)
     for i, s in enumerate(seeds):
@@ -376,9 +386,9 @@ def fig_gallery(D, C, m, seeds, out):
     return seeds
 
 
-def make_gif(D, C, m, seed, out, every=2, fps=12):
+def make_gif(D, C, m, seed, out, every=2, fps=12, cols=None, name=None):
     from matplotlib.animation import FuncAnimation, PillowWriter
-    cols = [c for c in GALLERY if D.get(C, c) is not None]
+    cols = [c for c in (cols or GALLERY) if D.get(C, c) is not None]
     eps = [D.get(C, c)[(m, seed)] for c in cols]
     rep = [replay(seed, e['action_traj']) for e in eps]
     Tmax = max(len(P) for _, P in rep)
@@ -396,7 +406,7 @@ def make_gif(D, C, m, seed, out, every=2, fps=12):
         fig.tight_layout()
     frames = list(range(0, Tmax, every)) + [Tmax - 1] * fps
     anim = FuncAnimation(fig, frame, frames=frames)
-    path = out / f'episode_{C}_{seed}.gif'
+    path = out / (name or f'episode_{C}_{seed}.gif')
     anim.save(path, writer=PillowWriter(fps=fps), dpi=90)
     plt.close(fig)
     return path
@@ -409,9 +419,11 @@ def make_gif(D, C, m, seed, out, every=2, fps=12):
 @click.option('--seeds', default='', help='gallery seeds, comma separated (default: chosen)')
 @click.option('--gif', default='', help='constraint:seed, e.g. disk:4300107 (several: ;)')
 @click.option('--only', default='', help='subset: ladder,outcomes,tests,gallery')
+@click.option('--gallery_cols', default='', help='columns, e.g. none,lm8h2 (default: all methods)')
 @click.option('--gallery_constraints', default='disk,wall',
               help='run-name prefixes for the galleries, e.g. frame130,frame160 (exp. 9)')
-def main(root, out, model, seeds, gif, only, gallery_constraints):
+def main(root, out, model, seeds, gif, only, gallery_cols, gallery_constraints):
+    gcols = gallery_cols.split(',') if gallery_cols else None
     out = pathlib.Path(out); out.mkdir(parents=True, exist_ok=True)
     D = Data(root)
     todo = set(only.split(',')) if only else {'ladder', 'outcomes', 'tests', 'gallery'}
@@ -426,11 +438,11 @@ def main(root, out, model, seeds, gif, only, gallery_constraints):
         for C in gallery_constraints.split(','):
             if D.get(C, 'none') is None:
                 continue
-            s = fig_gallery(D, C, model, sd, out)
+            s = fig_gallery(D, C, model, sd, out, cols=gcols)
             print('saved', out / f'gallery_{C}.png', 'seeds', s)
     for g in filter(None, gif.split(';')):
         C, s = g.split(':')
-        print('saved', make_gif(D, C, model, int(s), out))
+        print('saved', make_gif(D, C, model, int(s), out, cols=gcols))
 
 
 if __name__ == '__main__':

@@ -321,22 +321,23 @@ def fig_pipeline():
 
 # ------------------------------------------------------------------ 5. results
 GROUPS = [('Disque', 'confirm', 'disk'), ('Mur', 'confirm', 'wall'),
-          ('Cadre 380 px', 'frame', 'frame190'), ('Cadre 320 px', 'frame', 'frame160'),
-          ('Cadre 260 px', 'frame', 'frame130')]
-SERIES = [('none', 'Policy seule', MUTED), ('pdproj0', 'Projection PD', BLUE),
-          ('lm8h2', 'Sélection · modèle appris', AQUA), ('la8h2', 'Sélection · simulateur', ORANGE)]
+          ('Barrière\nau milieu', 'exp10', 'barrier'),
+          ('Cadre\n380 px', 'frame', 'frame190'), ('Cadre\n320 px', 'frame', 'frame160'),
+          ('Cadre\n260 px', 'frame', 'frame130'), ('Cadre\n220 px', 'exp10', 'frame110')]
+SERIES = [('none', 'Policy seule', MUTED), ('lm8h2', 'Sélection · modèle appris', AQUA)]
 
 
 def fig_results(datas):
-    fig, ax = plt.subplots(figsize=(12, 4.6))
+    groups = [g for g in GROUPS if datas[g[1]].get(g[2], 'lm8h2') is not None]
+    fig, ax = plt.subplots(figsize=(12, 4.8))
     ax.grid(axis='y', color=GRID, lw=0.8); ax.set_axisbelow(True)
-    width = 0.19
-    for g, (lab, root, C) in enumerate(GROUPS):
+    width = 0.34
+    for g, (lab, root, C) in enumerate(groups):
         D = datas[root]
         present = [s for s in SERIES if D.get(C, s[0]) is not None]
         keys = D.common(C, [s[0] for s in present])
         su = np.mean([D.get(C, 'none')[k]['success'] for k in keys])
-        ax.plot([g - 0.45, g + 0.45], [su, su], color=INK, lw=1.4, ls=(0, (4, 3)), zorder=1)
+        ax.plot([g - 0.4, g + 0.4], [su, su], color=INK, lw=1.4, ls=(0, (4, 3)), zorder=1)
         for i, (cfg, name, col) in enumerate(present):
             x = g + (i - (len(present) - 1) / 2) * width
             e = D.get(C, cfg)
@@ -345,34 +346,36 @@ def fig_results(datas):
             lo, hi = boot_ci(sc)
             ax.bar(x, sc.mean(), width * 0.86, color=col, zorder=2)
             ax.plot([x, x], [lo, hi], color=INK, lw=1, zorder=3)
-            ax.text(x, hi + 0.015, f'{100 * sc.mean():.0f}', ha='center', va='bottom', fontsize=9.5,
-                    color=INK)
+            ax.text(x, hi + 0.015, f'{100 * sc.mean():.0f}', ha='center', va='bottom', fontsize=11,
+                    color=INK, fontweight='bold' if cfg != 'none' else None)
             if vi > 0.005:
                 ax.text(x, hi + 0.06, f'viol.\n{100 * vi:.0f} %', ha='center', va='bottom',
                         fontsize=8.5, color=RED, fontweight='bold', zorder=4)
-    ax.set_xticks(range(len(GROUPS))); ax.set_xticklabels([g[0] for g in GROUPS], fontsize=12)
+    ax.set_xticks(range(len(groups))); ax.set_xticklabels([g[0] for g in groups], fontsize=12)
     ax.set_ylabel('succès sans violation (%)')
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8]); ax.set_yticklabels(['0', '20', '40', '60', '80'])
     ax.set_ylim(0, 0.9)
     handles = [plt.Rectangle((0, 0), 1, 1, color=col, label=name) for _, name, col in SERIES]
     handles.append(plt.Line2D([], [], color=INK, lw=1.4, ls=(0, (4, 3)),
                               label='réussite de la policy seule (sans contrainte)'))
-    ax.legend(handles=handles, loc='upper center', ncol=5, frameon=False, fontsize=10.5,
-              bbox_to_anchor=(0.5, 1.13))
-    ax.text(1.0, -0.13, 'Graines nouvelles × 3 modèles (n ≈ 290 épisodes par barre), IC 95 %. '
-            'Toutes les méthodes avec projection : 0 violation.', transform=ax.transAxes,
-            ha='right', fontsize=9, color=MUTED)
+    ax.legend(handles=handles, loc='upper center', ncol=3, frameon=False, fontsize=11,
+              bbox_to_anchor=(0.5, 1.12))
+    ax.text(1.0, -0.2, 'Graines nouvelles × 3 modèles (n ≈ 290 épisodes par barre), IC 95 %. '
+            'Sélection : 0 violation partout. En rouge : violations de la policy seule.',
+            transform=ax.transAxes, ha='right', fontsize=9, color=MUTED)
     save(fig, 'poster_5_results')
 
 
 # ------------------------------------------------------------------ 6. trajectories
 def fig_trajectories(datas, model=0):
     rows = [('Disque', datas['confirm'], 'disk'), ('Mur', datas['confirm'], 'wall'),
-            ('Cadre', datas['frame'], 'frame160')]
-    cols = [('none', 'Policy seule'), ('pdproj0', 'Projection PD'), ('lm8h2', 'Sélection · modèle appris')]
-    fig, axes = plt.subplots(3, 3, figsize=(10.5, 10.8))
+            ('Barrière', datas['exp10'], 'barrier'), ('Cadre', datas['frame'], 'frame160')]
+    rows = [r for r in rows if r[1].get(r[2], 'lm8h2') is not None]
+    cols = [('none', 'Policy seule'), ('lm8h2', 'Sélection · modèle appris')]
+    fig, axes = plt.subplots(len(rows), 2, figsize=(7.2, 3.6 * len(rows) + 0.6), squeeze=False)
     for i, (rl, D, C) in enumerate(rows):
-        seed = GF.pick_seeds(D, C, model, n=3)[1 if C == 'wall' else 0]
+        picks = GF.pick_clean(D, C, model, 'lm8h2', n=3)
+        seed = picks[1 if C == 'wall' and len(picks) > 1 else 0]
         for j, (cfg, cl) in enumerate(cols):
             ep = D.get(C, cfg)[(model, seed)]
             B, P = replay(seed, ep['action_traj'])
@@ -390,17 +393,31 @@ def fig_trajectories(datas, model=0):
                MplPolygon([[0, 0]], fc=BLUE, alpha=0.75, ec=INK, label='bloc final (succès)'),
                MplPolygon([[0, 0]], fc=GREY, alpha=0.75, ec=INK, label='bloc final (échec)'),
                plt.Line2D([], [], marker='x', ls='', color=RED, ms=8, label='violation')]
-    fig.legend(handles=handles, loc='lower center', ncol=4, frameon=False, fontsize=11,
-               bbox_to_anchor=(0.5, -0.04))
-    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    fig.legend(handles=handles, loc='lower center', ncol=2, frameon=False, fontsize=10.5,
+               bbox_to_anchor=(0.5, -0.07))
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
     save(fig, 'poster_6_trajectories')
+
+
+def gifs(datas, model=0):
+    """Animated version of poster 6, one gif per constraint (policy alone vs selection)."""
+    rows = [(datas['confirm'], 'disk'), (datas['confirm'], 'wall'), (datas['exp10'], 'barrier'),
+            (datas['frame'], 'frame160')]
+    for D, C in rows:
+        if D.get(C, 'lm8h2') is None:
+            continue
+        picks = GF.pick_clean(D, C, model, 'lm8h2', n=3)
+        seed = picks[1 if C == 'wall' and len(picks) > 1 else 0]
+        p = GF.make_gif(D, C, model, seed, OUT, cols=['none', 'lm8h2'], name=f'poster_7_{C}.gif')
+        print('saved', p)
 
 
 @click.command()
 @click.option('--only', default='', help='comma-separated panel numbers, e.g. 5,6')
 def main(only):
-    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6'}
-    datas = {'confirm': Data('data/guidance_output/confirm'), 'frame': Data('data/guidance_output/frame')}
+    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6', '7'}
+    datas = {'confirm': Data('data/guidance_output/confirm'), 'frame': Data('data/guidance_output/frame'),
+             'exp10': Data('data/guidance_output/exp10')}
     if '1' in todo:
         fig_guidance_fade()
     if '2' in todo:
@@ -411,6 +428,8 @@ def main(only):
         fig_results(datas)
     if '6' in todo:
         fig_trajectories(datas)
+    if '7' in todo:
+        gifs(datas)
     if '3' in todo:
         fig_selection(datas['confirm'])
 
