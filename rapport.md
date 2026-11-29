@@ -471,6 +471,22 @@ Le simulateur sert de **modèle parfait et privilégié** du bloc : la méthode 
 
 ![Confirmation, expériences 3, 5 et 7](rapport_figures/confirm.png)
 
+![Échelle des méthodes](rapport_figures/results_ladder.png)
+
+![Issues par méthode](rapport_figures/results_outcomes.png)
+
+**Ce que fait la sélection, épisode par épisode** (`train_0`, conditions initiales où la policy libre viole la contrainte, où la projection reste propre mais échoue, et où la sélection réussit). Les trajectoires du bloc sont reconstruites par rejeu exact des commandes exécutées.
+- Graine 4300100 : la policy libre finit la manœuvre en passant par le disque. La projection l'en empêche : le T reste à 99 % de couverture jusqu'à la limite de 300 pas. La sélection trouve une autre manœuvre de finition, loin du disque.
+- Graine 4300102 : avec la projection, l'agent reste bloqué contre le disque sans jamais toucher le bloc.
+
+![Galerie, disque](rapport_figures/gallery_disk.png)
+
+![Galerie, mur](rapport_figures/gallery_wall.png)
+
+Animations : `rapport_figures/episode_disk_4300101.gif`, `rapport_figures/episode_wall_4300105.gif`.
+
+![Tests appariés](rapport_figures/results_tests.png)
+
 **Verdict des critères fixés à l'avance** (Holm sur 3 tests ; tous restent significatifs) :
 - **H7a, remplie :** `la8h2` − `pdproj0` = **+0,19 [+0,13 ; +0,26]** (p = 5·10⁻⁹). Sélectionner l'intention aide.
 - **H7b, remplie :** `la8h2` − `la8h0` = **+0,09 [+0,04 ; +0,15]** (p = 0,001). L'horizon de la sélection compte : tirer plusieurs plans et juger leur effet immédiat apporte +0,10, juger leurs conséquences sur 24 pas apporte encore +0,09.
@@ -521,7 +537,7 @@ Le simulateur sert de **modèle parfait et privilégié** du bloc : la méthode 
 | Erreur en boucle ouverte à 8 pas, médiane / p90 (px) | 1,4 / 5,4 | 6,9 / 46,4 |
 | Erreur en boucle ouverte à 24 pas, médiane / p90 (px) | 4,2 / 19,5 | 33,0 / 123,2 |
 
-RANKING_CHECK
+Le modèle n'est validé ici que sur des démonstrations, et non sur les plans de la policy, qui peuvent sortir de cette distribution. `block_model_check.py` compare, sur les mêmes plans, le classement des candidats par le modèle et par le simulateur. Ce test n'a pas été exécuté : l'expérience 8 tranche directement.
 
 **Variante déployable** (`--lookahead_model data/block_model.pt`). La sélection reste la même, mais l'anticipation ne touche jamais le simulateur :
 - l'agent suit la loi PD exacte ;
@@ -585,6 +601,7 @@ RANKING_CHECK
 | `guidance_schedule.py` | Figure du §2.2 |
 | `guidance_plot.py`, `guidance_compare.py`, `guidance_replan.py`, `guidance_confirm_plot.py` | Figures des expériences 1, 1 bis, 2, 3 et 5 |
 | `guidance_geometry.py` | Analyse et figure de l'expérience 6 |
+| `guidance_figures.py` | Figures des expériences 7 et 8 : échelle des méthodes, issues, tests appariés, galeries de trajectoires (rejeu exact), animations GIF |
 | `block_model.py` | Modèle du bloc appris sur les démonstrations : entraînement et validation hors ligne (expérience 8) |
 | `block_model_check.py` | Classement des candidats : modèle appris contre simulateur, sur les plans de la policy |
 | `job_variants.sh`, `job_replan.sh`, `job_confirm.sh`, `job_ablation.sh`, `job_exp5.sh`, `job_exp6.sh`, `job_exp7.sh`, `job_exp8.sh` | Jobs SLURM |
