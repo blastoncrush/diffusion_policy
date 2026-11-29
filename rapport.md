@@ -16,7 +16,7 @@ On impose à une Diffusion Policy **déjà entraînée** une contrainte spatiale
   - Avec le simulateur comme modèle parfait (borne supérieure) : disque 0,48 → 0,67, mur 0,48 → 0,64.
   - Avec un modèle du bloc appris sur les seules démonstrations, donc déployable : disque 0,60, mur 0,58. C'est 62 % du gain oracle.
 - **Mais la contrainte coûte toujours environ un quart de la réussite.** La même sélection *sans* contrainte atteint 0,90 : la sélection améliore la policy en général, pas seulement face à la contrainte. À sélection égale, la rétention reste de 0,74, comme sans sélection (0,72).
-- **Proposition (expérience 9) :** un *cadre* que l'agent ne peut pas quitter. C'est une contrainte de type « rester dedans », qui limite l'espace de travail autour du bloc.
+- **Expérience 9, un cadre que l'agent ne doit pas quitter :** le filtre garantit encore 0 violation, sur 900 épisodes, et la sélection aide pour chaque taille de cadre. Mais plus le cadre est serré, plus la réussite s'effondre : quand le bloc est près du bord, l'agent ne peut plus le pousser depuis l'extérieur.
 
 ## 1. Objectif
 
@@ -107,7 +107,7 @@ Le pas de débruitage utilise ε̂ à la place de ε_θ. Le scalaire λ règle l
 | 6 | Cette perte dépend-elle de l'emplacement du disque ? | Elle dépend de l'**usage de la zone pour finir la tâche** (ρ = −0,81), pas de sa distance au T. Une zone simplement traversée ne coûte rien de significatif. |
 | 7 | Sélectionner le plan par ses conséquences (simulateur) | **Gain net** : disque 0,48 → 0,67 (+0,19 [+0,13 ; +0,26]), mur 0,48 → 0,64 (+0,16 [+0,11 ; +0,22]), avec 0 violation. Sélectionner sur 24 pas plutôt que 8 apporte +0,09. Borne supérieure, 4,4 fois plus lente. |
 | 8 | Même sélection avec le modèle appris, et contrôle sans contrainte | **Déployable et utile** : disque +0,12 [+0,06 ; +0,18], mur +0,10 [+0,04 ; +0,16], soit 62 % du gain oracle (critère ≥ 50 % rempli). Sur 8 pas, le modèle appris égale le simulateur (0,58 contre 0,58). Sur 24 pas, il perd 0,07 : l'erreur s'accumule. **Contrôle :** sans contrainte, la sélection oracle atteint 0,90. À sélection égale, la contrainte coûte donc −0,23 [−0,28 ; −0,18]. |
-| 9 | Un cadre que l'agent ne peut pas quitter | *Proposée* (§7). |
+| 9 | Un cadre que l'agent ne doit pas quitter (3 tailles) | **0 violation** sur 900 épisodes. La sélection apprise dépasse la projection pour les 3 tailles (+0,10, +0,07, +0,04). La rétention s'effondre quand le cadre se resserre (0,68 → 0,38 → 0,09) : il faudrait pousser le bloc depuis l'extérieur (§7). |
 
 ## 5. Résultats essentiels
 
@@ -140,10 +140,11 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 ## 6. Conclusion et limites
 
 **Conclusion.**
-- Une contrainte spatiale peut être **garantie** à l'inférence par un filtre exact sur la trajectoire exécutée.
+- Une contrainte spatiale, à éviter (disque, mur) ou à ne pas quitter (cadre), peut être **garantie** à l'inférence par un filtre exact sur la trajectoire exécutée : 0 violation sur plus de 2 500 épisodes.
 - Sélectionner, parmi les plans de la policy, celui dont les conséquences prédites sont les meilleures ramène la réussite au niveau de la policy libre, sans violation.
   - Avec un modèle du bloc appris sur les démonstrations, la méthode est déployable et conserve 62 % de ce gain.
 - Ce gain n'est pas propre à la contrainte : à méthode égale, une zone qui sert à finir la tâche coûte toujours environ un quart de la réussite.
+- Quand la contrainte rend la tâche infaisable, par exemple avec un cadre serré et un bloc près du bord, aucune méthode à l'inférence ne compense.
 - La guidance du débruitage, point de départ du projet, n'est pas ce qui fait le travail.
 
 **Limites.**
@@ -153,39 +154,39 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 - Le modèle appris du bloc exploite deux propriétés propres à Push-T : l'agent est cinématique et le bloc quasi statique. Son erreur s'accumule au-delà de 8 pas.
 - La limite de 300 pas pèse sur les taux absolus, pas sur les comparaisons.
 
-## 7. Proposition : expérience 9, un cadre infranchissable
+## 7. Expérience 9 : un cadre que l'agent ne doit pas quitter
 
-**But.** Jusqu'ici, les contraintes étaient des zones à *éviter* : un disque, un mur. On teste maintenant une zone dont l'agent ne doit pas *sortir* : un cadre carré centré sur la cible, comme un espace de travail limité ou une barrière autour de la table.
-- L'ensemble admissible est **convexe**, donc la projection y est bien posée.
-- Le cadre limite surtout les **poussées depuis l'extérieur**. Un bloc qui démarre près du bord, ou qui est poussé vers le bord, ne peut plus être ramené que de l'intérieur.
-- On teste donc si le filtre et la sélection tiennent face à une contrainte qui ampute l'espace de manipulation, et non une zone ponctuelle.
+**But.** Le disque et le mur sont des zones à *éviter*. Le cadre est une zone dont l'agent ne doit pas *sortir* : un carré centré sur la cible, comme un espace de travail limité.
+- L'ensemble admissible est convexe.
+- Le cadre limite surtout les poussées depuis l'extérieur.
 
 **Définition.**
-- **Violation :** le centre de l'agent sort du cadre après y être entré. Push-T place l'agent n'importe où dans [50, 450]², donc il peut démarrer dehors. Le coût le ramène dedans, et aucun épisode n'est exclu.
-- **Coût :** profondeur de sortie du cadre, réduit de la marge de 15 px, au carré.
+- **Violation :** le centre de l'agent sort du cadre après y être entré. Push-T place l'agent n'importe où dans [50, 450]², donc il peut démarrer dehors. Aucun épisode n'est exclu.
+- **Cadres :** demi-largeur de 190, 160 et 130 px, soit des carrés de 380, 320 et 260 px. La cible tient dans ±90 px.
+- **Méthodes :** policy seule, projection PD, sélection par modèle appris.
+- **Échantillon :** graines de confirmation × 3 modèles, n = 300 par configuration (`job_exp9.sh`).
 
-**Plan** (`job_exp9.sh`, 27 tâches) :
-- 3 cadres centrés sur (256, 256), de demi-largeur 190, 160 et 130 px : [66, 446]², [96, 416]² et [126, 386]². La cible en T tient dans ±90 px.
-- 3 méthodes : sans contrainte, projection PD, et sélection par modèle appris (K = 8, 24 pas).
-- Graines de confirmation × 3 modèles. Résultats dans `data/guidance_output/frame/`.
+| Cadre | P(SC) policy seule (violation) | P(SC) projection PD | P(SC) sélection apprise | Δ sélection − projection [IC 95 %] | Rétention (projection / sélection) |
+|---|---|---|---|---|---|
+| 380 px | 0,25 (0,63) | 0,45 | **0,55** | +0,10 [+0,05 ; +0,15] | 0,68 / 0,83 |
+| 320 px | 0,11 (0,86) | 0,25 | **0,32** | +0,07 [+0,03 ; +0,12] | 0,38 / 0,48 |
+| 260 px | 0,02 (0,98) | 0,06 | **0,10** | +0,04 [+0,01 ; +0,07] | 0,09 / 0,15 |
 
-**Critères fixés à l'avance** (3 modèles regroupés) :
-- **H9a :** la projection PD donne 0 violation pour les 3 cadres. Le filtre s'étend aux contraintes « rester dedans ».
-- **H9b :** la sélection par modèle appris dépasse la projection pour chaque cadre (IC de ΔP(SC) au-dessus de 0, Holm sur 3 tests).
-- **H9c :** la rétention (réussite de la projection / réussite sans contrainte) diminue quand le cadre se resserre. Elle s'explique par la part des succès sans contrainte qui sortent du cadre.
+*La réussite sans contrainte vaut 0,67 dans les trois cas. Toutes les configurations avec projection ont 0 violation.*
 
-**Démarche.**
-1. Sur le Mac : `git add guidance_experiment.py guidance_stats.py guidance_figures.py job_exp9.sh rapport.md rapport_detaille.md rapport_figures/`, puis `git commit` et `git push fork cost-guidance`.
-2. Sur le cluster (`ssh evain-24@gpu-gw.enst.fr`) : `cd ~/diffusion_policy && git pull`, puis vérifier que `data/block_model.pt` est présent.
-3. Lancer : `mkdir -p logs && sbatch job_exp9.sh`. Chaque tâche dure environ 25 min pour la sélection et 5 à 8 min pour les autres. Avec la limite de 4 jobs simultanés, il faut compter environ 3 h.
-4. Suivre :
-   - `squeue -u evain-24` ;
-   - `grep -l Traceback data/guidance_output/frame/*/chunk_*.log` ;
-   - `ls data/guidance_output/frame/*/chunk_*/results.json | wc -l` doit donner 108.
-5. Rapatrier : `rsync -av evain-24@gpu-gw.enst.fr:~/diffusion_policy/data/guidance_output/ data/guidance_output/`.
-6. Analyser :
-   - `python guidance_stats.py -r data/guidance_output/frame --pool_models` ;
-   - `python guidance_figures.py -r data/guidance_output/frame --only gallery --gallery_constraints frame190,frame160,frame130`.
+**Verdict des critères fixés à l'avance.**
+- **H9a, remplie :** 0 violation sur les 900 épisodes avec projection. Le filtre exact s'applique aussi à une contrainte « rester dedans ».
+- **H9b, remplie :** la sélection apprise dépasse la projection pour chaque cadre (p de McNemar = 5·10⁻⁴, 0,004 et 0,012 ; tous significatifs après Holm).
+- **H9c, remplie :** la rétention baisse fortement quand le cadre se resserre. Elle suit la part des succès sans contrainte qui sortent du cadre : 62 %, 84 % puis 97 %.
+
+**Pourquoi le cadre coûte autant.**
+- Le coût vient de la position du **bloc**, pas de celle de l'agent. Avec le cadre de 380 px, la sélection réussit 71 % des épisodes où le bloc démarre à plus de 60 px du bord, contre 31 % quand il en est plus proche.
+- Démarrer hors du cadre ne pénalise pas l'agent (0,58 contre 0,55) : il y entre, puis y reste.
+- Les échecs ont une couverture maximale médiane **nulle** : le bloc n'est jamais amené vers la cible. Pour le rapprocher du centre, il faudrait passer derrière lui, donc sortir du cadre.
+- Pour le disque, au contraire, les échecs étaient des quasi-succès.
+- **Conclusion :** aucune méthode à l'inférence ne peut récupérer ces épisodes. Une partie importante des tâches devient *infaisable* sous la contrainte. La sélection trouve les solutions qui existent encore, sans en créer.
+
+![Galerie, cadre de 320 px](rapport_figures/gallery_frame160.png)
 
 ## 8. Reproductibilité
 
@@ -197,6 +198,7 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 | `guidance_stats.py` | Tests appariés (`--pool_models`, `--compare`) |
 | `guidance_figures.py` | Figures des résultats, galeries de trajectoires (rejeu exact), animations |
 | `guidance_geometry.py`, `guidance_confirm_plot.py`, `guidance_schedule.py` | Autres figures |
+| `poster_figures.py` | Visuels du poster (`poster/`, PDF vectoriel + PNG 300 dpi) |
 | `job_*.sh` | Jobs SLURM (cluster `gpu-gw.enst.fr`) ; `job_exp9.sh` pour le cadre |
 
 Commandes, environnement et détail de chaque expérience : voir `rapport_detaille.md`, §15.

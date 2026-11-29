@@ -323,7 +323,7 @@ def draw_panel(ax, zone, ep, B, P, t=None, title=None):
     if t is None:
         viol = bool(inside.any())
         cov = int(100 * ep['max_reward'])  # floor: 99 % never reads as a success
-        txt = ('succès' if ep['success'] else 'échec') + f' · couverture max {cov} %'
+        txt = ('succès' if ep['success'] else 'échec') + f' · couv. {cov} %'
         ax.text(0.02, 0.02, txt, transform=ax.transAxes, fontsize=7, color=INK, va='bottom',
                 bbox=dict(fc=SURF, ec='none', alpha=0.8, pad=1.5))
         if viol:
