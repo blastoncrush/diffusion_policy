@@ -4,7 +4,7 @@
 
 ## Résumé
 
-On impose des contraintes spatiales (une zone interdite en disque, un mur virtuel) à une Diffusion Policy **déjà entraînée**, sans réentraînement, en guidant son débruitage par un coût différentiable.
+On impose des contraintes spatiales (une zone interdite en disque, un mur virtuel) à une Diffusion Policy **déjà entraînée**, sans réentraînement, en guidant son débruitage par un coût différentiable puis en projetant la trajectoire exécutée.
 
 Les chiffres ci-dessous sont **confirmés sur 100 graines d'environnement nouvelles et 3 graines de modèle** (expérience 3, n ≈ 285 épisodes appariés).
 
@@ -17,12 +17,19 @@ Les chiffres ci-dessous sont **confirmés sur 100 graines d'environnement nouvel
   - la réussite sans violation passe de 0,12 à **0,47** (+0,35 [+0,29 ; +0,40]), contre 0,31 pour « marge 25 + projection » ;
   - le prix est une réussite de 0,47, contre 0,67 sans contrainte.
 - **Le critère fixé à l'avance n'est rempli qu'en partie.** `pd30` domine bien « marge + projection », mais garde 6 % de violation (13 % sur un modèle). Projeter la *trajectoire PD*, et pas seulement les consignes, est nécessaire pour atteindre 0.
-- **Ablations (expérience 4) :**
-  - la projection de la trajectoire PD fait l'essentiel du travail, même sans guidance ;
-  - la guidance DPS conserve la réussite sans contrainte, mais laisse 10 % de violation et coûte trois fois plus cher ;
-  - l'auto-récurrence dégrade les résultats ;
-  - la non-monotonie en λ observée dans l'expérience 1 n'était que du bruit d'échantillonnage.
-- **L'expérience 5 est à lancer.** Elle doit déterminer si la guidance est utile au-delà de la projection, et si DPS combinée au modèle PD fait mieux.
+- **Expériences 4 et 5 : c'est la projection, pas la guidance, qui fait le travail.**
+  - La projection de la trajectoire PD *seule*, sans guidance, donne 0,48 et 0 violation, ce qui ne se distingue pas de `pdpd30` (−0,01 [−0,07 ; +0,05]).
+  - La meilleure variante est une guidance « backward » qui projette Â₀ sur l'ensemble des trajectoires PD admissibles à chaque pas, sans λ à régler : 0,52.
+  - L'avantage apparent de DPS ne se transfère pas d'un modèle à l'autre.
+  - L'auto-récurrence dégrade les résultats.
+  - La non-monotonie en λ observée dans l'expérience 1 n'était que du bruit d'échantillonnage.
+- **Bilan (§10) : le résultat n'est satisfaisant qu'à moitié.**
+  - La contrainte est garantie : 0 violation sur 855 épisodes.
+  - Mais la réussite baisse de 30 %, alors que 78 % des conditions initiales sont résolues proprement par au moins une méthode.
+  - De plus, le disque touche presque le T cible (à 1,9 px) : une partie de la perte vient peut-être de son emplacement.
+- **Méthode repensée (§11) :** au lieu de déformer le chemin, on **sélectionne l'intention**. Deux expériences sont à lancer :
+  - un balayage de la position du disque (expérience 6) ;
+  - une sélection de plans par anticipation dans le simulateur, qui donne une borne supérieure (expérience 7).
 
 ## 1. Objectif
 
@@ -307,7 +314,7 @@ Les temps sont mesurés avec 4 processus sur un même P100, donc leurs valeurs a
 | **Mur, projection PD** | `wall_pd_pdproj` | 3 / 30 | 0,41 / 0,47 | 0,00 | 0,41 / 0,47 | 9,0 |
 
 **Constats.**
-1. **DPS est nettement plus efficace que le mode `x0` au même λ, et conserve la réussite.**
+1. **DPS est nettement plus efficace que le mode `x0` au même λ, et conserve la réussite** — *avec `train_0` seulement : ce n'est pas confirmé sur les autres modèles (§9).*
    - À λ = 30, le gain est de +0,23 [+0,11 ; +0,34] en P(SC) (p = 3·10⁻⁴), et la réussite vaut 0,56, contre 0,58 sans contrainte.
    - Il reste toutefois 10 % de violation (dont 4 % dans les consignes), pour un coût multiplié par trois.
    - Face à la guidance PD, la différence de P(SC) n'est pas significative (+0,05 [−0,07 ; +0,19]), mais la violation est plus élevée (+0,10).
@@ -324,7 +331,7 @@ Les temps sont mesurés avec 4 processus sur un même P100, donc leurs valeurs a
    - Seule, sans guidance, elle donne P(SC) = 0,41 et 0 violation. C'est indiscernable de la guidance PD avec projection : −0,04 [−0,14 ; +0,06].
    - Avec la projection PD, la valeur de λ ne change presque rien (0,43, 0,38 et 0,40).
    - *Mais* la perte de débruitage des plans exécutés dans les épisodes échoués vaut **0,054** sans guidance, contre 0,021 à 0,023 avec. Sans guidance, la projection fabrique des plans peu vraisemblables, avec des détours brusques, et ces plans échouent.
-   - La guidance sert donc à garder un plan plausible, pour que la projection ait peu à corriger. À n = 97, la différence de réussite n'est pas significative : c'est la question Q1 de l'expérience 5.
+   - La guidance sert donc à garder un plan plausible, pour que la projection ait peu à corriger. À n = 97, la différence de réussite n'est pas significative : c'est la question Q1 de l'expérience 5. *Réponse (§9) : avec n = 285, la différence reste nulle.*
 5. **La non-monotonie entre λ = 30 et λ = 100 était du bruit.** Résultats selon le seed d'échantillonnage :
 
    | Seed | P(SC), λ = 0 | P(SC), λ = 30 | P(SC), λ = 100 | Réussite λ = 100 − λ = 30 |
@@ -341,25 +348,115 @@ Les temps sont mesurés avec 4 processus sur un même P100, donc leurs valeurs a
    - *Limite :* la dispersion des actions exécutées mesure une variabilité locale, pas des changements de mode.
 7. **Mur :** la projection PD donne 0 violation, mais pas mieux que la guidance seule à λ = 10 : −0,02 [−0,13 ; +0,09].
 
-## 9. Expérience 5 (à lancer) : la guidance est-elle utile au-delà de la projection ?
+## 9. Expérience 5 : la guidance est-elle utile au-delà de la projection ? (résultats)
 
-L'expérience 4 laisse deux questions ouvertes, que l'on tranche sur les graines de confirmation (4300100 à 4300199) avec 3 modèles, pour le disque seulement (`job_exp5.sh`, 12 tâches). Les runs sont écrits dans `data/guidance_output/confirm/`, si bien qu'ils sont automatiquement appariés avec `none` et `pdpd30` de l'expérience 3.
+On utilise les graines de confirmation (4300100 à 4300199) et les 3 modèles, pour le disque seulement (`job_exp5.sh`). Les runs sont appariés avec `none` et `pdpd30` de l'expérience 3 : n = 285.
 
-| Nom | Arguments | λ | Question |
+| Config | Arguments | λ | P(SC) | Violation | Réussite | s / plan |
+|---|---|---|---|---|---|---|
+| `none` (exp. 3) | — | 0 | 0,12 | 0,80 | 0,67 | 7,7 |
+| `pdpd30` (exp. 3) | guidance PD + projection PD | 30 | 0,47 | 0,00 | 0,47 | 8,8 |
+| **`pdproj0`** | projection PD seule | 0 | **0,48** | **0,00** | 0,48 | **8,3** |
+| `bwpd1` | backward vers la trajectoire PD + projection PD | 1 | **0,52** | 0,00 | 0,52 | 12,9 |
+| `dpspdpd30` | DPS + guidance PD + projection PD | 30 | 0,49 | 0,00 | 0,49 | 24,2 |
+| `dps30` | DPS sur les consignes | 30 | 0,26 | 0,46 | 0,55 | 23,4 |
+
+Le plafond empirique, calculé sur 10 runs, vaut **0,78**.
+
+**Verdict des critères fixés à l'avance.** Les comparaisons sont appariées avec `pdpd30` :
+- **Q1 : la guidance n'apporte rien au-delà de la projection.** On a `pdpd30` − `pdproj0` = −0,01 [−0,07 ; +0,05] (p = 0,83). **On recommande donc la projection seule**, plus simple et moins chère.
+  - La guidance a un seul effet mesurable : la perte de débruitage des plans dans les épisodes échoués (0,032 avec guidance, contre 0,069 sans). Ce plus grand réalisme des plans ne se traduit pas en réussite.
+- **Q2 : DPS combinée au modèle PD n'est pas adoptée.** Le gain est de +0,03 [−0,03 ; +0,08] (p = 0,40), pour un coût multiplié par 2,8.
+- **Q3 : la méthode backward n'est pas déclarée équivalente, mais elle est au moins aussi bonne.** Elle obtient +0,05 [−0,01 ; +0,11] (p = 0,15). La borne basse de l'IC (−0,01) exclut qu'elle soit pire de plus de 0,08. En revanche, la borne haute (+0,11) dépasse la marge d'équivalence fixée à l'avance, ce qui laisse ouverte une petite supériorité. C'est le meilleur P(SC) observé, sans λ à régler, pour un coût multiplié par 1,5.
+- **L'avantage de DPS n'est pas confirmé.** `dps30` obtient 0,26 et laisse 46 % de violation.
+  - Avec `train_0`, on retrouve à peu près le résultat de l'expérience 4 : 0,35 en P(SC), 17 % de violation.
+  - Avec `train_1` et `train_2`, la violation atteint 0,55 et 0,67, presque entièrement dans les consignes : la guidance n'agit presque plus.
+  - Le gradient traverse le réseau, et l'échelle de sa jacobienne change d'un modèle à l'autre. **Un λ choisi sur un modèle ne se transfère pas à un autre.**
+  - L'hypothèse du §8.1 (une correction plus cohérente du plan) est donc retirée : l'effet était propre au modèle `train_0`.
+
+## 10. Bilan : les résultats sont-ils satisfaisants ?
+
+**En partie seulement.**
+
+**Ce qui est acquis, et robuste sur 3 modèles et des graines nouvelles :**
+- Une contrainte de position peut être garantie à l'inférence, **avec 0 violation sur 855 épisodes** (`pdpd30`, `pdproj0`, `bwpd1`, 285 épisodes chacun).
+- Il faut pour cela raisonner sur la trajectoire **exécutée**, que le modèle PD exact permet de calculer, et non sur le plan.
+- Le diagnostic explique pourquoi la guidance seule échoue : la guidance s'éteint en fin de débruitage (§2.2), et la consigne n'est pas la trajectoire (§2.4).
+
+**Ce qui ne l'est pas :**
+1. **La guidance de diffusion, idée de départ, n'apporte rien de mesurable** une fois la trajectoire exécutée projetée (Q1). La méthode qui marche est un *filtre de sécurité* appliqué à la sortie de la policy. Il ne pilote pas la diffusion.
+2. **La réussite chute d'environ 30 %** : 0,67 sans contrainte, contre 0,48 à 0,52 avec. Pourtant, 78 % des conditions initiales sont résolues proprement par au moins une des méthodes. Les solutions existent donc dans la distribution de la policy, mais **rien ne les sélectionne**.
+3. **Le banc d'essai est biaisé.**
+   - Le disque se trouve à **1,9 px du T cible** : c'est la zone où l'agent pousse l'extrémité du pied du T pour finir l'alignement.
+   - 25 à 32 % des succès sans contrainte passent dans le disque pendant leurs 30 derniers pas. Les échecs avec contrainte sont des quasi-succès (§7).
+   - Une partie de la perte vient donc peut-être de l'**emplacement** du disque, et non de la méthode. On ne peut pas trancher sans déplacer le disque.
+4. **Mur : les échecs sont précoces.** L'agent n'atteint jamais le bloc, car un plan de 16 pas ne permet pas d'aller jusqu'au bout du mur.
+
+**Repenser la méthode.** Toutes les méthodes testées jusqu'ici, qu'il s'agisse de guidance ou de projection, *déforment localement* un plan de 16 pas : elles gardent l'**intention** de la policy et ne modifient que le chemin.
+- Ce n'est pas suffisant quand l'intention elle-même est incompatible avec la contrainte : pousser le pied du T depuis le disque, ou rejoindre le bloc à travers le mur. Il faut alors **changer de stratégie**, et cela se décide sur un horizon plus long que le plan.
+- Le diagnostic a deux composantes :
+  - **(a) Mesurer** quelle part de la perte vient de la tâche, c'est-à-dire de l'emplacement de la contrainte, et quelle part vient de la méthode : c'est l'expérience 6.
+  - **(b) Sélectionner l'intention** plutôt que déformer le chemin. La policy propose déjà des stratégies variées (le plafond de 0,78 le montre). Il faut un critère qui juge un plan sur ses **conséquences**, et non sur son seul coût. C'est l'expérience 7, qui évalue la borne supérieure de cette approche avec le simulateur comme modèle parfait.
+- La suite dépend des résultats de ces deux expériences :
+
+| Résultat | Conclusion | Étape suivante |
+|---|---|---|
+| Exp. 6 : rétention ≈ 1 loin du T | La perte vient de l'emplacement. La projection PD suffit pour une contrainte « raisonnable ». | Rédiger : filtre de sécurité exact, et limites quand la contrainte touche la zone de manipulation. |
+| Exp. 7 : gain net avec anticipation | Sélectionner l'intention est le bon levier. | Remplacer le simulateur par un modèle appris : dynamique du bloc, ou fonction de valeur apprise sur les rollouts. |
+| Exp. 7 : pas de gain | Même un modèle parfait ne trouve pas de meilleure intention parmi les propositions. | L'inférence seule ne suffit pas : il faut adapter la policy (fine-tuning sur les rollouts propres, ou données). |
+
+## 11. Expériences 6 et 7 (à lancer)
+
+### Expérience 6 : où la contrainte coûte-t-elle de la réussite ?
+
+On place le disque (rayon 50) en **7 positions**, dont l'écart au T cible va de 2 à 141 px. Sur chacune, on compare la policy sans contrainte et la projection PD seule (`pdproj0`). Le modèle est `train_0`, avec les graines 4300100 à 4300199 (`job_exp6.sh`, 14 tâches d'environ 25 min).
+
+| Centre | (200,400) | (110,260) | (330,200) | (256,430) | (380,400) | (110,110) | (400,130) |
+|---|---|---|---|---|---|---|---|
+| Écart au T (px) | 2 | 35 | 42 | 58 | 80 | 97 | 141 |
+
+**Mesures** (`guidance_geometry.py`) :
+- la *rétention*, c'est-à-dire la réussite de `pdproj0` divisée par la réussite sans contrainte ;
+- la *fréquentation*, c'est-à-dire la violation sans contrainte ;
+- la part des succès qui passent par le disque pendant les 30 derniers pas, appelée *endgame*.
+
+Avec le disque actuel et `train_0`, la rétention vaut 0,71 et l'endgame 0,25.
+
+**Critère fixé à l'avance.**
+- **H6 :** la rétention augmente avec l'écart (Spearman ρ > 0), et elle est ≥ 0,9 pour les trois positions les plus éloignées.
+- La position (200, 400) sert de contrôle de reproductibilité : le run `pdproj0` est identique à `confirm/disk_pdproj0_m0`, à la non-déterminisme CUDA près.
+
+### Expérience 7 : proposer, simuler, sélectionner
+
+**Méthode** (`--lookahead_k K --lookahead_plans M`, fonction `lookahead_select`).
+1. À chaque pas de planification, on tire K = 8 plans avec la projection PD.
+2. Chaque plan est exécuté dans une **copie privée du simulateur**.
+3. La même méthode continue ensuite pendant M plans de plus, soit 8 × (M + 1) pas d'anticipation.
+4. On garde le plan dont l'anticipation atteint la plus grande couverture. Toute violation y est pénalisée de 10.
+
+**Ce que la méthode est, et ce qu'elle n'est pas.**
+- Le simulateur sert de **modèle parfait et privilégié** du bloc. Cette méthode n'est donc pas déployable telle quelle.
+- Elle mesure la **borne supérieure** de ce que la sélection d'intention peut apporter.
+- Elle ne change pas la policy : tous les plans viennent de sa distribution.
+
+**Fidélité de la copie.** L'état copié comprend les positions et les vitesses de l'agent et du bloc. Sur 20 épisodes et 24 pas avec contacts, l'écart des keypoints est nul en médiane et de 0,19 px au p90. Il atteint 80 px une fois sur 20, quand une bifurcation de contact diverge, car le cache de contacts de pymunk n'est pas copié.
+
+`job_exp7.sh` comprend 12 tâches, avec les graines de confirmation et les 3 modèles. Les runs sont écrits dans `confirm/` pour être appariés avec les expériences 3 et 5.
+
+| Nom | Contrainte | Anticipation | Comparé à |
 |---|---|---|---|
-| `pdproj0` | `--proj_target pd --final_proj 10` | 0 | **Q1** : la projection PD seule suffit-elle ? |
-| `dpspdpd30` | `--guidance_mode dps --pd_aware --proj_target pd --final_proj 10` | 30 | **Q2** : DPS combinée au modèle PD garde-t-elle la réussite de DPS avec 0 violation ? |
-| `dps30` | `--guidance_mode dps` | 30 | L'avantage de DPS (§8.1) se confirme-t-il ? |
-| `bwpd1` | `--guidance_mode backward --proj_target pd --final_proj 10` | 1 | **Q3** : une méthode sans λ à régler égale-t-elle `pdpd30` ? |
+| `disk_la8h0` | disque | K = 8, 8 pas | `disk_pdproj0` |
+| `disk_la8h2` | disque | K = 8, 24 pas | `disk_pdproj0`, `disk_la8h0` |
+| `wall_pdproj0` | mur | aucune (contrôle) | `wall_none` |
+| `wall_la8h2` | mur | K = 8, 24 pas | `wall_pdproj0` |
 
-**Critères fixés à l'avance.** Tous portent sur les 3 modèles regroupés (n ≈ 285), en comparaison appariée avec `pdpd30`, avec une correction de Holm sur Q1 à Q3.
-- **Q1 :** si l'IC 95 % de ΔP(SC) (`pdpd30` − `pdproj0`) est au-dessus de 0, la guidance est utile. Sinon, on recommande la projection seule, plus simple et moins chère.
-- **Q2 :** on adopte `dpspdpd30` si son ΔP(SC) par rapport à `pdpd30` a un IC au-dessus de 0 et si sa violation reste inférieure ou égale à 2 %.
-- **Q3 :** `bwpd1` est déclarée équivalente si l'IC de ΔP(SC) tient dans [−0,08 ; +0,08] et si sa violation reste inférieure ou égale à 2 %.
+**Critères fixés à l'avance** (3 modèles regroupés, Holm sur 3 tests) :
+- **H7a :** `disk_la8h2` − `disk_pdproj0`, avec un IC de ΔP(SC) au-dessus de 0. Sélectionner l'intention aide.
+- **H7b :** `disk_la8h2` − `disk_la8h0`, avec un IC au-dessus de 0. L'horizon de la sélection compte, et le gain ne vient pas du seul fait de tirer plusieurs plans.
+- **H7c :** `wall_la8h2` − `wall_pdproj0`, avec un IC au-dessus de 0. On vérifie aussi que la couverture maximale des échecs sur le mur augmente, ce qui indiquerait que l'agent atteint le bloc.
+- On rapporte aussi le gain *relatif à l'écart restant* : (P(SC) − 0,48) / (0,78 − 0,48).
 
-**Coût.** DPS coûte environ trois fois plus par plan, soit environ 15 min par chunk. Avec 4 jobs simultanés, il faut compter environ 1 h à 1 h 30.
-
-## 10. Positionnement
+## 12. Positionnement
 
 - **Diffuser** (Janner et al., 2022) guide déjà la planification par diffusion avec des gradients de récompense, et **classifier guidance** (Dhariwal & Nichol, 2021) en est l'origine. Notre §2.1 en est une application directe, avec les mêmes approximations.
 - **DPS** (Chung et al., 2023) et **Universal Guidance** (Bansal et al., 2023) proposent respectivement le gradient rétropropagé à travers le réseau, et les pas « backward » et l'auto-récurrence. Ils sont testés comme ablations (§8). DPS s'y montre nettement plus efficace que le gradient sur Â_0, au prix d'un coût multiplié par trois. L'auto-récurrence, utile quand la cible est proche des données, nuit quand la contrainte est arbitraire.
@@ -368,7 +465,7 @@ L'expérience 4 laisse deux questions ouvertes, que l'on tranche sur les graines
 
 **Ce qui distingue ce travail.** Ces travaux raisonnent sur le **plan**. Nous montrons que, pour un robot commandé en position, **le plan n'est pas la trajectoire** : la décomposition `cmd` / `track` montre qu'une fois le plan corrigé, toutes les violations restantes viennent du suivi bas niveau. Un coût **conscient de la dynamique**, exact pour le contrôleur, suivi d'une projection de la trajectoire *exécutée*, les élimine (0 violation sur 285 épisodes et 3 modèles, §7).
 
-## 11. Limites
+## 13. Limites
 
 - **Une seule tâche,** en 2D, avec un contrôleur PD linéaire et connu. Sur un robot réel, il faudrait un modèle de suivi appris ou identifié, et l'exactitude du §2.4 ne serait plus garantie.
 - **Des obstacles virtuels uniquement,** qui ne contraignent ni le bloc ni la physique.
@@ -377,18 +474,21 @@ L'expérience 4 laisse deux questions ouvertes, que l'on tranche sur les graines
 - **Le proxy hors distribution** (perte de débruitage) mesure la vraisemblance du plan, et non la distance des *états* visités aux démonstrations.
 - **La limite de 300 pas pèse sur les résultats.** Une part des échecs sur le disque sont des quasi-succès interrompus par le temps (§7). Les comparaisons restent valables, puisque toutes les méthodes ont la même limite, mais les taux absolus en dépendent.
 - **L'horizon de planification est court (16 pas).** Une contrainte qui exige un long détour, comme le mur, échoue *avant* toute question de guidance. Il faudrait un planificateur de plus haut niveau.
-- **Plafond de l'expérience 3 :** il n'est calculé que sur 6 runs et est donc fortement sous-estimé (0,68 contre 0,94 avec 61 runs sur les graines de développement).
+- **Plafond de l'expérience 3 :** il n'est calculé que sur 6 runs (0,68), puis 10 runs (0,78), et reste sous-estimé : il valait 0,94 avec 61 runs sur les graines de développement.
+- **Emplacement du disque :** il est à 1,9 px du T cible (§10). L'expérience 6 mesure l'effet de ce choix.
+- **λ de DPS :** il ne se transfère pas d'un modèle à l'autre (§9). Toute méthode dont le pas dépend de la jacobienne du réseau doit être recalibrée pour chaque modèle.
 
-## 12. Reproductibilité
+## 14. Reproductibilité
 
 | Fichier | Rôle |
 |---|---|
 | `diffusion_policy/policy/diffusion_unet_lowdim_policy.py` | Guidance (`x0`, `dps`, `backward`), auto-récurrence, projection finale, best‑of‑K, proxy hors distribution (`plan_denoising_loss`) |
-| `guidance_experiment.py` | Coûts (disque, mur, version PD), modèle PD linéaire, rollouts groupés, métriques et diagnostics |
+| `guidance_experiment.py` | Coûts (disque, mur, version PD), modèle PD linéaire, rollouts groupés, métriques et diagnostics, sélection par anticipation (`lookahead_select`, `--lookahead_k`, `--lookahead_plans`) |
 | `guidance_stats.py` | Tests appariés, matrices de transition, plafond, regroupement des modèles, `--compare`, `--check_identical` |
 | `guidance_schedule.py` | Figure du §2.2 |
-| `guidance_plot.py`, `guidance_compare.py`, `guidance_replan.py`, `guidance_confirm_plot.py` | Figures des expériences 1, 1 bis, 2 et 3 |
-| `job_variants.sh`, `job_replan.sh`, `job_confirm.sh`, `job_ablation.sh`, `job_exp5.sh` | Jobs SLURM |
+| `guidance_plot.py`, `guidance_compare.py`, `guidance_replan.py`, `guidance_confirm_plot.py` | Figures des expériences 1, 1 bis, 2, 3 et 5 |
+| `guidance_geometry.py` | Analyse et figure de l'expérience 6 |
+| `job_variants.sh`, `job_replan.sh`, `job_confirm.sh`, `job_ablation.sh`, `job_exp5.sh`, `job_exp6.sh`, `job_exp7.sh` | Jobs SLURM |
 
 **Lancer les expériences 3 et 4** depuis le nœud de login (`gpu-gw.enst.fr`) :
 
@@ -404,6 +504,8 @@ sbatch job_ablation.sh
 ```
 
 **Lancer l'expérience 5 :** `git pull && mkdir -p logs && sbatch job_exp5.sh`.
+
+**Lancer les expériences 6 et 7 :** `git pull && mkdir -p logs && sbatch job_exp6.sh && sbatch job_exp7.sh`, puis `python guidance_geometry.py` pour l'analyse de l'expérience 6.
 
 **Analyse :**
 

@@ -31,7 +31,8 @@ import click
 import numpy as np
 
 DEFAULTS = dict(margin=15.0, final_proj=0, best_of_k=1, pd_aware=False, n_action_steps=8,
-                proj_target='waypoints', guidance_mode='x0', recurrence=1, sample_seed=0)
+                proj_target='waypoints', guidance_mode='x0', recurrence=1, sample_seed=0,
+                lookahead_k=0, lookahead_plans=0)
 CATS = ['SC', 'SV', 'FC', 'FV']
 rng = np.random.default_rng(0)
 
@@ -71,10 +72,20 @@ def load_runs(root):
     return runs
 
 
+def zone_tag(zone):
+    """'' for the default zones of the report, else a short geometry tag (exp. 6 moves the disk)."""
+    if zone['type'] == 'disk':
+        c, r = [float(v) for v in zone['center']], float(zone['radius'])
+        return '' if (c, r) == ([200.0, 400.0], 50.0) else f'c{c[0]:g}-{c[1]:g}-r{r:g}'
+    return '' if [float(v) for v in zone['p0'] + zone['p1']] == [60.0, 330.0, 200.0, 470.0] else 'other'
+
+
 def group_key(run):
     m = run['meta']
     seeds = [int(str(s).split(':')[-1]) for s in run['eps']]
-    return (m['zone']['type'], m['checkpoint'], min(seeds), max(seeds))
+    key = (m['zone']['type'], m['checkpoint'], min(seeds), max(seeds))
+    tag = zone_tag(m['zone'])
+    return key + (tag,) if tag else key
 
 
 def is_baseline(run):

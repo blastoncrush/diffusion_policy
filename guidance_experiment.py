@@ -172,7 +172,76 @@ def load_policy(checkpoint, device):
     return policy, cfg
 
 
-def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0):
+def get_sim_state(env):
+    """Full dynamic state of a Push-T env (positions *and* velocities)."""
+    a, b = env.agent, env.block
+    return (tuple(a.position), tuple(a.velocity), tuple(b.position), float(b.angle),
+            tuple(b.velocity), float(b.angular_velocity))
+
+
+def set_sim_state(env, st):
+    """Copy a state from get_sim_state into another env, without stepping the physics
+    (env._set_state would step once and drop the velocities)."""
+    ap, av, bp, ba, bv, bw = st
+    env.agent.position, env.agent.velocity = ap, av
+    env.block.angle = ba
+    env.block.position, env.block.velocity, env.block.angular_velocity = bp, bv, bw
+    env.space.reindex_shapes_for_body(env.agent)
+    env.space.reindex_shapes_for_body(env.block)
+
+
+def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K, M):
+    """Propose-simulate-select. For every active env, draw K plans with the current method
+    (guidance / projection included), execute each in a private copy of the simulator, then
+    let the same method continue for M more plans. Keep the plan whose look-ahead reaches the
+    highest coverage, any violation being penalised. Ties keep the first candidate.
+    The simulator is a *privileged, perfect* model of the block: this measures what plan
+    selection can bring at best, not a deployable method.
+    Returns (chosen actions (n,Ta,2), their denoising loss (n,), mean best score)."""
+    n, Ta = len(idx), policy.n_action_steps
+    obs = torch.from_numpy(np.stack([np.stack(hist[i][-To:]) for i in idx]).astype(np.float32))
+    states = [get_sim_state(envs[i]) for i in idx]
+    if state_hook is not None:
+        state_hook([s[0] for s in states for _ in range(K)], [s[1] for s in states for _ in range(K)])
+    act = policy.predict_action({'obs': obs.repeat_interleave(K, 0).to(policy.device)})['action'].cpu().numpy()
+    loss = policy.plan_denoising_loss().cpu().numpy()
+    J = n * K
+    sim = [sims[idx[j // K]][j % K] for j in range(J)]
+    for j in range(J):
+        set_sim_state(sim[j], states[j // K])
+    shist = [list(hist[idx[j // K]][-To:]) for j in range(J)]
+    score, viol, alive = np.zeros(J), np.zeros(J, bool), np.ones(J, bool)
+    plan = act
+    for m in range(M + 1):
+        live = np.flatnonzero(alive)
+        if len(live) == 0:
+            break
+        if m > 0:
+            o = torch.from_numpy(np.stack([np.stack(shist[j][-To:]) for j in live]).astype(np.float32))
+            if state_hook is not None:
+                state_hook([tuple(sim[j].agent.position) for j in live],
+                           [tuple(sim[j].agent.velocity) for j in live])
+            plan = np.zeros_like(act)
+            plan[live] = policy.predict_action({'obs': o.to(policy.device)})['action'].cpu().numpy()
+        for j in live:
+            pos = []
+            for a in plan[j]:
+                ob, r, d, info = sim[j].step(a)
+                shist[j].append(ob[:Do])
+                pos.append(info['pos_agent'])
+                score[j] = max(score[j], r)
+                if d:
+                    alive[j] = False
+                    break
+            viol[j] |= violations(np.array(pos), zone)[1]
+    final = (score - 10.0 * viol).reshape(n, K)
+    best = final.argmax(1)
+    pick = np.arange(n) * K + best
+    return act[pick], loss[pick], float(final.max(1).mean())
+
+
+def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0,
+            lookahead_k=0, lookahead_plans=0):
     """Batched rollout of len(seeds) Push-T episodes. Returns per-episode records.
     state_hook(pos, vel) is called before each planning step with the agents' state.
     dispersion_k > 0: at every planning step, also draw K *unguided* plans and record
@@ -187,6 +256,16 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
                               agent_keypoints=rc.agent_keypoints, **kp_kwargs)
         e.seed(s)
         envs.append(e)
+    sims = []  # private simulator copies for the look-ahead (K per env)
+    for s in (seeds if lookahead_k > 0 else []):
+        row = []
+        for _ in range(lookahead_k):
+            e = PushTKeypointsEnv(legacy=rc.legacy_test,
+                                  keypoint_visible_rate=rc.keypoint_visible_rate,
+                                  agent_keypoints=rc.agent_keypoints, **kp_kwargs)
+            e.seed(s); e.reset()
+            row.append(e)
+        sims.append(row)
     To, Ta = policy.n_obs_steps, policy.n_action_steps
     obs0 = [e.reset() for e in envs]
     Do = obs0[0].shape[0] // 2
@@ -207,8 +286,12 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
             state_hook([tuple(envs[i].agent.position) for i in idx],
                        [tuple(envs[i].agent.velocity) for i in idx])
         with torch.no_grad():
-            act = policy.predict_action({'obs': obs.to(policy.device)})['action'].cpu().numpy()
-            loss = policy.plan_denoising_loss().cpu().numpy()
+            if lookahead_k > 0:
+                act, loss, _ = lookahead_select(policy, envs, sims, idx, hist, To, Do, zone,
+                                                state_hook, lookahead_k, lookahead_plans)
+            else:
+                act = policy.predict_action({'obs': obs.to(policy.device)})['action'].cpu().numpy()
+                loss = policy.plan_denoising_loss().cpu().numpy()
             if dispersion_k > 0:
                 saved = (policy.guidance_cost, policy.guidance_project, policy.best_of_k)
                 policy.guidance_cost, policy.guidance_project, policy.best_of_k = None, None, 1
@@ -303,10 +386,16 @@ def summarize(eps):
 @click.option('--sample_seed', default=0, type=int, help='torch seed of the diffusion sampler')
 @click.option('--dispersion_k', default=0, type=int,
               help='diagnostic: spread of K unguided plans at every planning step')
+@click.option('--lookahead_k', default=0, type=int,
+              help='propose K plans, simulate each in a copy of the env, keep the best '
+                   '(privileged oracle model; 0 = off)')
+@click.option('--lookahead_plans', default=0, type=int,
+              help='look-ahead: number of further plans the method executes after the candidate')
 @click.option('-d', '--device', default='cpu')
 def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, margin,
          start_seed, max_steps, final_proj, best_of_k, pd_aware, n_action_steps,
-         proj_target, guidance_mode, recurrence, sample_seed, dispersion_k, device):
+         proj_target, guidance_mode, recurrence, sample_seed, dispersion_k,
+         lookahead_k, lookahead_plans, device):
     out = pathlib.Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     policy, cfg = load_policy(checkpoint, torch.device(device))
@@ -343,12 +432,14 @@ def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, ma
                    method=dict(margin=margin, final_proj=final_proj, best_of_k=best_of_k,
                                pd_aware=pd_aware, n_action_steps=policy.n_action_steps,
                                proj_target=proj_target, guidance_mode=guidance_mode,
-                               recurrence=recurrence, sample_seed=sample_seed))
+                               recurrence=recurrence, sample_seed=sample_seed,
+                               lookahead_k=lookahead_k, lookahead_plans=lookahead_plans))
     for lam in [float(x) for x in lambdas.split(',')]:
         torch.manual_seed(sample_seed)
         policy.guidance_scale = lam
         t0 = time.time()
-        eps, n_plans = rollout(policy, cfg, seeds, max_steps, zone, state_hook, dispersion_k)
+        eps, n_plans = rollout(policy, cfg, seeds, max_steps, zone, state_hook, dispersion_k,
+                               lookahead_k, lookahead_plans)
         summ = summarize(eps)
         summ.update(wall_time_s=time.time() - t0, n_plans=n_plans,
                     s_per_plan=(time.time() - t0) / max(n_plans, 1))
