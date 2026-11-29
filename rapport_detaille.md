@@ -506,7 +506,7 @@ Animations : `rapport_figures/episode_disk_4300101.gif`, `rapport_figures/episod
 
 **Interprétation.** La policy propose déjà de bonnes intentions dans la majorité des cas. Ce qui manquait, c'est un critère qui juge un plan sur ses **conséquences** pour la tâche, et non sur son coût local. La guidance du débruitage ne peut pas fournir ce critère : le coût qu'elle suit ne voit que les 16 pas du plan et l'agent, jamais le bloc.
 
-## 12. Bilan et expérience 8 (à lancer)
+## 12. Bilan et expérience 8
 
 ### Les résultats sont-ils satisfaisants ?
 
@@ -566,6 +566,36 @@ Le modèle n'est validé ici que sur des démonstrations, et non sur les plans d
 | H8a et H8c remplies | Méthode complète et déployable : filtre de sécurité exact + sélection d'intention par un modèle appris sur les démonstrations. | Rédaction. Ouverture : distiller la sélection dans la policy pour supprimer le surcoût de calcul. |
 | H8a remplie, H8c non | Le modèle aide mais son erreur limite le gain. | Améliorer le modèle : données de rollouts de la policy (hors distribution des démos), ensemble pour pénaliser l'incertitude. |
 | H8a non remplie | L'erreur du modèle annule la sélection. | Remplacer la dynamique par une fonction de valeur apprise sur les rollouts de l'expérience 7. |
+
+### Expérience 8 : résultats
+
+`job_exp8.sh`, 3 modèles regroupés, n = 285 pour le disque et 288 pour le mur. Toutes les configurations ont 0 violation, sauf le contrôle sans contrainte.
+
+| Contrainte | Config | P(SC) | Par modèle (`train_0/1/2`) | s / plan |
+|---|---|---|---|---|
+| disque | `pdproj0` | 0,48 | 0,36 / 0,56 / 0,52 | 8,3 |
+| disque | `lm8h0` (modèle appris, 8 pas) | 0,58 | 0,56 / 0,63 / 0,55 | 12,5 |
+| disque | `lm8h2` (modèle appris, 24 pas) | 0,60 | 0,56 / 0,65 / 0,58 | 37,2 |
+| disque | `la8h2` (simulateur, 24 pas) | 0,67 | 0,71 / 0,66 / 0,64 | 36 |
+| disque | `freela8h2` (simulateur, sans contrainte) | 0,19 (réussite 0,90, violation 0,73) | 0,25 / 0,19 / 0,14 | — |
+| mur | `pdproj0` | 0,48 | 0,41 / 0,54 / 0,49 | 8,3 |
+| mur | `lm8h2` | 0,58 | 0,58 / 0,59 / 0,55 | 37,0 |
+| mur | `la8h2` | 0,64 | 0,69 / 0,61 / 0,62 | 36 |
+
+**Verdict des critères fixés à l'avance.**
+- **H8a, remplie :** `disk_lm8h2` − `disk_pdproj0` = +0,12 [+0,06 ; +0,18] (p = 2·10⁻⁴).
+- **H8b, remplie :** `wall_lm8h2` − `wall_pdproj0` = +0,10 [+0,04 ; +0,16] (p = 0,002).
+- **H8c, remplie :** la part du gain oracle conservée vaut (0,596 − 0,477) / (0,670 − 0,477) = **0,62**, pour un seuil de 0,5. Par rapport au simulateur, le modèle appris perd −0,07 [−0,13 ; −0,02] sur le disque et −0,07 [−0,11 ; −0,02] sur le mur.
+
+**Où le modèle appris perd.**
+- Sur 8 pas, il égale le simulateur : `lm8h0` = `la8h0` = 0,58, avec Δ = +0,00 [−0,05 ; +0,06].
+- Sur 24 pas, il n'apporte presque rien de plus qu'à 8 pas : +0,02 [−0,04 ; +0,07]. L'erreur, qui vaut 4 px en médiane et 20 px au p90 à 24 pas, brouille le classement des candidats.
+
+**Contrôle sans contrainte : il change la lecture de l'expérience 7.**
+- La sélection oracle sans contrainte atteint **0,90** de réussite, contre 0,67 pour la policy seule : +0,24 [+0,18 ; +0,29].
+- La sélection améliore donc la policy *en général*. À sélection égale, le disque coûte −0,23 [−0,28 ; −0,18].
+- La rétention vaut 0,67 / 0,90 = 0,74, à peu près la même que sans sélection (0,48 / 0,67 = 0,72).
+- L'affirmation « la contrainte ne coûte plus rien » (§11) est donc **inexacte**. La sélection compense la perte en valeur absolue, mais le coût relatif de la contrainte reste le même. Ce coût est lié à l'usage de la zone pour finir la tâche (expérience 6).
 
 ## 13. Positionnement
 

@@ -45,6 +45,8 @@ def starts_inside(p0, zone):
     p0 = np.asarray(p0, float)
     if zone['type'] == 'disk':
         return bool(np.linalg.norm(p0 - zone['center']) < zone['radius'])
+    if zone['type'] == 'frame':  # violations only count after entering: nothing excluded
+        return False
     a, b = np.asarray(zone['p0'], float), np.asarray(zone['p1'], float)
     L = np.linalg.norm(b - a); u = (b - a) / L; n = np.array([-u[1], u[0]])
     s, h = (p0 - a) @ u, (p0 - a) @ n
@@ -77,6 +79,8 @@ def zone_tag(zone):
     if zone['type'] == 'disk':
         c, r = [float(v) for v in zone['center']], float(zone['radius'])
         return '' if (c, r) == ([200.0, 400.0], 50.0) else f'c{c[0]:g}-{c[1]:g}-r{r:g}'
+    if zone['type'] == 'frame':
+        return 'f' + '-'.join(f'{v:g}' for v in zone['lo'] + zone['hi'])
     return '' if [float(v) for v in zone['p0'] + zone['p1']] == [60.0, 330.0, 200.0, 470.0] else 'other'
 
 

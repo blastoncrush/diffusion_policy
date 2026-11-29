@@ -12,9 +12,11 @@ On impose à une Diffusion Policy **déjà entraînée** une contrainte spatiale
 - **Projeter la trajectoire exécutée garantit la contrainte.** Cette trajectoire se calcule exactement à partir du contrôleur PD. Résultat : 0 violation sur 855 épisodes et 3 modèles.
   - Une fois cette projection en place, la guidance n'apporte plus rien de mesurable.
   - En revanche, la réussite baisse d'environ 30 %.
-- **Cette perte vient de l'*intention* du plan, pas de son chemin.** Choisir, parmi 8 plans proposés par la policy, celui dont les conséquences simulées sont les meilleures récupère toute la perte : 0,67 de réussite sans violation sur le disque, autant que sans contrainte.
-  - Ce résultat utilise le simulateur comme modèle parfait : c'est une borne supérieure.
-  - La version déployable, avec un modèle du bloc appris sur les démonstrations, est en cours (expérience 8).
+- **Choisir le plan par ses conséquences améliore nettement la réussite, sans violation.** Parmi 8 plans proposés par la policy, on garde celui dont les 24 pas suivants, simulés, avancent le plus la tâche.
+  - Avec le simulateur comme modèle parfait (borne supérieure) : disque 0,48 → 0,67, mur 0,48 → 0,64.
+  - Avec un modèle du bloc appris sur les seules démonstrations, donc déployable : disque 0,60, mur 0,58. C'est 62 % du gain oracle.
+- **Mais la contrainte coûte toujours environ un quart de la réussite.** La même sélection *sans* contrainte atteint 0,90 : la sélection améliore la policy en général, pas seulement face à la contrainte. À sélection égale, la rétention reste de 0,74, comme sans sélection (0,72).
+- **Proposition (expérience 9) :** un *cadre* que l'agent ne peut pas quitter. C'est une contrainte de type « rester dedans », qui limite l'espace de travail autour du bloc.
 
 ## 1. Objectif
 
@@ -57,7 +59,8 @@ Le pas de débruitage utilise ε̂ à la place de ε_θ. Le scalaire λ règle l
 |---|---|
 | **Projection finale** | Après le débruitage, quelques pas de Newton sur c, directement sur le plan, qui en sortent les points dans la zone. Ce n'est pas de la guidance : c'est un filtre appliqué à la sortie de la policy. |
 | **Trajectoire PD** | Les actions sont des *consignes* de position. L'agent les suit par un contrôleur PD (k_p = 100, k_v = 20, 10 sous-pas). Ce contrôleur est linéaire, donc les positions réelles de l'agent valent exactement P = M·A + m_p·p₀ + m_v·v₀ (erreur 10⁻⁵ px). On peut donc évaluer le coût, ou projeter, sur la trajectoire **exécutée** plutôt que sur les consignes. |
-| **Sélection par anticipation** | On tire K = 8 plans projetés. Chacun est exécuté dans une copie du simulateur, puis la policy continue sur 2 plans de plus, soit 24 pas au total. On garde le plan dont l'anticipation atteint la meilleure couverture, sans violation. Seul ce plan est exécuté. |
+| **Sélection par anticipation** | On tire K = 8 plans projetés. Pour chacun, on prédit la suite : le plan, puis 2 plans de plus de la policy, soit 24 pas. On garde le plan dont la prédiction atteint la meilleure couverture, sans violation. Seul ce plan est exécuté. La prédiction vient soit d'une copie du **simulateur** (modèle parfait et privilégié, borne supérieure), soit d'un **modèle appris** (ligne suivante). |
+| **Modèle appris du bloc** | L'agent est un corps cinématique, donc sa trajectoire est exacte par le PD. Le bloc est quasi statique : il ne bouge que poussé. Un MLP prédit le déplacement du bloc, dans son propre repère, à partir du chemin de l'agent. Une porte géométrique impose un déplacement nul sans contact. Il est entraîné sur les 206 démonstrations seulement, en 12 s sur CPU. |
 
 ## 3. Dispositif et métriques
 
@@ -102,8 +105,9 @@ Le pas de débruitage utilise ε̂ à la place de ε_θ. Le scalaire λ règle l
 | 4 | Ablations : DPS, backward, auto-récurrence, projection seule | **La projection de la trajectoire PD fait l'essentiel du travail.** L'auto-récurrence nuit. |
 | 5 | La guidance sert-elle encore une fois la projection en place ? | **Non** : −0,01 [−0,07 ; +0,05]. Le λ de DPS ne se transfère pas d'un modèle à l'autre. La réussite reste à 0,48, contre 0,67 sans contrainte. |
 | 6 | Cette perte dépend-elle de l'emplacement du disque ? | Elle dépend de l'**usage de la zone pour finir la tâche** (ρ = −0,81), pas de sa distance au T. Une zone simplement traversée ne coûte rien de significatif. |
-| 7 | Sélectionner le plan par ses conséquences (simulateur) | **Toute la perte est récupérée** : disque 0,48 → 0,67, mur 0,48 → 0,64, avec 0 violation. C'est le niveau atteint sans contrainte. Borne supérieure, 4,4 fois plus lente. |
-| 8 | Même sélection avec un modèle du bloc appris sur les démonstrations | *En cours.* Hors ligne, l'erreur de prédiction à 24 pas est de 4 px en médiane, contre 33 px si l'on suppose le bloc immobile. |
+| 7 | Sélectionner le plan par ses conséquences (simulateur) | **Gain net** : disque 0,48 → 0,67 (+0,19 [+0,13 ; +0,26]), mur 0,48 → 0,64 (+0,16 [+0,11 ; +0,22]), avec 0 violation. Sélectionner sur 24 pas plutôt que 8 apporte +0,09. Borne supérieure, 4,4 fois plus lente. |
+| 8 | Même sélection avec le modèle appris, et contrôle sans contrainte | **Déployable et utile** : disque +0,12 [+0,06 ; +0,18], mur +0,10 [+0,04 ; +0,16], soit 62 % du gain oracle (critère ≥ 50 % rempli). Sur 8 pas, le modèle appris égale le simulateur (0,58 contre 0,58). Sur 24 pas, il perd 0,07 : l'erreur s'accumule. **Contrôle :** sans contrainte, la sélection oracle atteint 0,90. À sélection égale, la contrainte coûte donc −0,23 [−0,28 ; −0,18]. |
+| 9 | Un cadre que l'agent ne peut pas quitter | *Proposée* (§7). |
 
 ## 5. Résultats essentiels
 
@@ -114,21 +118,22 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 | Sans contrainte | 0,12 | 0,80 | 0,29 | 0,56 | 7,7 |
 | Guidance seule (λ = 10) | 0,23 | 0,63 | **0,49** | 0,03 | ≈ 8 |
 | Projection de la trajectoire PD | 0,48 | **0,00** | 0,48 | **0,00** | 8,3 |
-| + sélection par anticipation (simulateur) | **0,67** | **0,00** | **0,64** | **0,00** | 36 |
-| *Réussite sans contrainte (référence)* | *0,67* | | *0,66* | | |
+| + sélection · modèle appris (déployable) | 0,60 | **0,00** | 0,58 | **0,00** | 37 |
+| + sélection · simulateur (borne supérieure) | **0,67** | **0,00** | **0,64** | **0,00** | 36 |
+| *Réussite sans contrainte, sans sélection* | *0,67* | | *0,66* | | |
+| *Réussite sans contrainte, sélection · simulateur* | *0,90* | | — | | |
 
 ![Échelle des méthodes](rapport_figures/results_ladder.png)
 
+![Tests appariés](rapport_figures/results_tests.png)
+
 **Lecture.**
-1. **Garantir la contrainte :** il faut projeter la trajectoire **exécutée**, et non le plan. Le plan n'est pas la trajectoire : une fois les consignes corrigées, toutes les violations restantes venaient du suivi PD.
-2. **La perte de réussite vient de l'intention.** La projection déforme localement un plan de 16 pas et garde donc sa stratégie. Quand cette stratégie passe par la zone (finir la tâche en poussant depuis le disque), le chemin seul ne peut plus rien corriger.
-3. **La policy propose déjà de bonnes intentions.** Il manquait un critère qui juge un plan sur ses conséquences pour la tâche. Avec ce critère, la contrainte ne coûte plus rien en réussite : +0,00 [−0,06 ; +0,07] par rapport à la réussite sans contrainte.
+1. **Garantir la contrainte.** Il faut projeter la trajectoire **exécutée**, et non le plan. Une fois les consignes corrigées, toutes les violations restantes venaient du suivi PD.
+2. **La projection perd de la réussite parce qu'elle garde l'intention du plan.** Elle déforme localement un plan de 16 pas. Quand la stratégie choisie passe par la zone, par exemple pour finir la tâche en poussant depuis le disque, le chemin seul ne peut plus rien corriger (expérience 6).
+3. **Juger un plan sur ses conséquences sur 24 pas aide, et c'est déployable.** Le modèle appris sur les démonstrations conserve 62 % du gain du simulateur, avec 0 violation. Ce qu'il perd vient de l'accumulation d'erreur au-delà de 8 pas.
+4. **Ce n'est pas pour autant une solution « à la contrainte ».** La sélection améliore autant la policy sans contrainte (0,67 → 0,90). À méthode égale, le disque coûte toujours environ 25 % de la réussite. Cette part du coût est liée à l'emplacement de la zone, qui sert à finir la tâche, et aucune méthode testée ne la supprime.
 
-**Exemples.** Même condition initiale, une colonne par méthode. Croix rouges : l'agent est dans la zone.
-- Graine 4300100 : la projection laisse le T à 99 % de couverture jusqu'à la limite de temps, car la manœuvre finale passait par le disque.
-- Graine 4300102 : avec la projection, l'agent reste bloqué contre le disque.
-
-La sélection trouve une autre manœuvre dans les deux cas. La galerie du mur et les animations se trouvent dans `rapport_figures/`.
+**Exemples.** Même condition initiale, une colonne par méthode. Croix rouges : l'agent est dans la zone. Dans les trois cas, la projection reste propre mais échoue, souvent à 99 % de couverture quand la limite de temps tombe, parce que la manœuvre finale passait par le disque. Les deux sélections trouvent une autre manœuvre. La galerie du mur et les animations se trouvent dans `rapport_figures/`.
 
 ![Galerie, disque](rapport_figures/gallery_disk.png)
 
@@ -136,17 +141,53 @@ La sélection trouve une autre manœuvre dans les deux cas. La galerie du mur et
 
 **Conclusion.**
 - Une contrainte spatiale peut être **garantie** à l'inférence par un filtre exact sur la trajectoire exécutée.
-- Elle peut aussi être rendue **gratuite en réussite** en sélectionnant, parmi les plans de la policy, celui dont les conséquences sont les meilleures.
+- Sélectionner, parmi les plans de la policy, celui dont les conséquences prédites sont les meilleures ramène la réussite au niveau de la policy libre, sans violation.
+  - Avec un modèle du bloc appris sur les démonstrations, la méthode est déployable et conserve 62 % de ce gain.
+- Ce gain n'est pas propre à la contrainte : à méthode égale, une zone qui sert à finir la tâche coûte toujours environ un quart de la réussite.
 - La guidance du débruitage, point de départ du projet, n'est pas ce qui fait le travail.
 
 **Limites.**
 - Une seule tâche, en 2D, avec un contrôleur PD linéaire et connu.
 - Les contraintes ne portent que sur l'agent.
-- La sélection repose pour l'instant sur un simulateur parfait (expérience 8 en cours), et elle est 4,4 fois plus lente : loin du temps réel.
+- La sélection coûte 4,5 fois plus de calcul (37 s par plan sur P100), loin du temps réel. La distiller dans la policy lèverait ce coût.
+- Le modèle appris du bloc exploite deux propriétés propres à Push-T : l'agent est cinématique et le bloc quasi statique. Son erreur s'accumule au-delà de 8 pas.
 - La limite de 300 pas pèse sur les taux absolus, pas sur les comparaisons.
-- Le modèle appris du bloc exploite deux propriétés propres à Push-T : l'agent est cinématique et le bloc quasi statique.
 
-## 7. Reproductibilité
+## 7. Proposition : expérience 9, un cadre infranchissable
+
+**But.** Jusqu'ici, les contraintes étaient des zones à *éviter* : un disque, un mur. On teste maintenant une zone dont l'agent ne doit pas *sortir* : un cadre carré centré sur la cible, comme un espace de travail limité ou une barrière autour de la table.
+- L'ensemble admissible est **convexe**, donc la projection y est bien posée.
+- Le cadre limite surtout les **poussées depuis l'extérieur**. Un bloc qui démarre près du bord, ou qui est poussé vers le bord, ne peut plus être ramené que de l'intérieur.
+- On teste donc si le filtre et la sélection tiennent face à une contrainte qui ampute l'espace de manipulation, et non une zone ponctuelle.
+
+**Définition.**
+- **Violation :** le centre de l'agent sort du cadre après y être entré. Push-T place l'agent n'importe où dans [50, 450]², donc il peut démarrer dehors. Le coût le ramène dedans, et aucun épisode n'est exclu.
+- **Coût :** profondeur de sortie du cadre, réduit de la marge de 15 px, au carré.
+
+**Plan** (`job_exp9.sh`, 27 tâches) :
+- 3 cadres centrés sur (256, 256), de demi-largeur 190, 160 et 130 px : [66, 446]², [96, 416]² et [126, 386]². La cible en T tient dans ±90 px.
+- 3 méthodes : sans contrainte, projection PD, et sélection par modèle appris (K = 8, 24 pas).
+- Graines de confirmation × 3 modèles. Résultats dans `data/guidance_output/frame/`.
+
+**Critères fixés à l'avance** (3 modèles regroupés) :
+- **H9a :** la projection PD donne 0 violation pour les 3 cadres. Le filtre s'étend aux contraintes « rester dedans ».
+- **H9b :** la sélection par modèle appris dépasse la projection pour chaque cadre (IC de ΔP(SC) au-dessus de 0, Holm sur 3 tests).
+- **H9c :** la rétention (réussite de la projection / réussite sans contrainte) diminue quand le cadre se resserre. Elle s'explique par la part des succès sans contrainte qui sortent du cadre.
+
+**Démarche.**
+1. Sur le Mac : `git add guidance_experiment.py guidance_stats.py guidance_figures.py job_exp9.sh rapport.md rapport_detaille.md rapport_figures/`, puis `git commit` et `git push fork cost-guidance`.
+2. Sur le cluster (`ssh evain-24@gpu-gw.enst.fr`) : `cd ~/diffusion_policy && git pull`, puis vérifier que `data/block_model.pt` est présent.
+3. Lancer : `mkdir -p logs && sbatch job_exp9.sh`. Chaque tâche dure environ 25 min pour la sélection et 5 à 8 min pour les autres. Avec la limite de 4 jobs simultanés, il faut compter environ 3 h.
+4. Suivre :
+   - `squeue -u evain-24` ;
+   - `grep -l Traceback data/guidance_output/frame/*/chunk_*.log` ;
+   - `ls data/guidance_output/frame/*/chunk_*/results.json | wc -l` doit donner 108.
+5. Rapatrier : `rsync -av evain-24@gpu-gw.enst.fr:~/diffusion_policy/data/guidance_output/ data/guidance_output/`.
+6. Analyser :
+   - `python guidance_stats.py -r data/guidance_output/frame --pool_models` ;
+   - `python guidance_figures.py -r data/guidance_output/frame --only gallery --gallery_constraints frame190,frame160,frame130`.
+
+## 8. Reproductibilité
 
 | Fichier | Rôle |
 |---|---|
@@ -156,7 +197,7 @@ La sélection trouve une autre manœuvre dans les deux cas. La galerie du mur et
 | `guidance_stats.py` | Tests appariés (`--pool_models`, `--compare`) |
 | `guidance_figures.py` | Figures des résultats, galeries de trajectoires (rejeu exact), animations |
 | `guidance_geometry.py`, `guidance_confirm_plot.py`, `guidance_schedule.py` | Autres figures |
-| `job_*.sh` | Jobs SLURM (cluster `gpu-gw.enst.fr`) |
+| `job_*.sh` | Jobs SLURM (cluster `gpu-gw.enst.fr`) ; `job_exp9.sh` pour le cadre |
 
 Commandes, environnement et détail de chaque expérience : voir `rapport_detaille.md`, §15.
 

@@ -72,6 +72,11 @@ class Data:
         self.cache = {}
 
     def get(self, C, cfg):
+        if C not in self.zone:  # other constraints (e.g. frame130): zone of their 'none' run
+            k = [n for n in self.runs if n.startswith(f'{C}_none_m')]
+            if not k:
+                return None
+            self.zone[C] = self.runs[k[0]]['meta']['zone']
         if (C, cfg) in self.cache:
             return self.cache[(C, cfg)]
         out = {}
@@ -120,8 +125,8 @@ def fig_ladder(D, out):
             kf = [k for k in keys if k in free]
             sf = np.mean([free[k]['success'] for k in kf])
             ax.axvline(sf, color=ORANGE, lw=1, ls=':')
-            ax.text(sf, -0.75, f'sélection sans contrainte ({fr(sf)})', ha='center', va='top',
-                    fontsize=7, color=MUTED, bbox=dict(fc=SURF, ec='none', pad=1.5))
+            ax.text(sf + 0.012, (len(meth) - 1) / 2, f'sélection sim. sans contrainte ({fr(sf)})',
+                    ha='left', va='center', rotation=90, fontsize=7, color=MUTED)
         for i, (cfg, lab, fam) in enumerate(meth):
             y = len(meth) - 1 - i
             eps = D.get(C, cfg)
@@ -133,11 +138,11 @@ def fig_ladder(D, out):
             ax.plot(sc.mean(), y, 'o', color=col, ms=9, mec=SURF, mew=2, zorder=3)
             ax.text(hi + 0.02, y, fr(sc.mean()), va='center', fontsize=8, color=INK)
             if vi > 0:
-                ax.text(0.99, y, f'viol. {fr(vi)}', va='center', ha='right', fontsize=7,
-                        color=RED, transform=ax.get_yaxis_transform())
+                ax.text(hi + 0.13, y, f'(viol. {fr(vi)})', va='center', ha='left', fontsize=7,
+                        color=RED)
         ax.set_yticks(range(len(meth)))
         ax.set_yticklabels([m[1] for m in meth][::-1])
-        ax.set_xlim(0, 0.9); ax.set_ylim(-1.1, len(meth) + 0.3)
+        ax.set_xlim(0, 1.0); ax.set_ylim(-1.1, len(meth) + 0.3)
         ax.set_xlabel('P(succès sans violation), 3 modèles, IC 95 %')
         ax.set_title({'disk': f'Disque (n = {len(keys)})', 'wall': f'Mur (n = {len(keys)})'}[C],
                      fontsize=10, color=INK, loc='left')
@@ -268,6 +273,14 @@ def draw_zone(ax, zone):
     if zone['type'] == 'disk':
         for k in (kw, ekw):
             ax.add_patch(Circle(zone['center'], zone['radius'], **k))
+    elif zone['type'] == 'frame':  # forbidden = everything outside the rectangle
+        (x0, y0), (x1, y1) = zone['lo'], zone['hi']
+        ring = [(0, 0, 512, y0), (0, y1, 512, 512 - y1), (0, y0, x0, y1 - y0), (x1, y0, 512 - x1, y1 - y0)]
+        for x, y, w, h in ring:
+            ax.add_patch(plt.Rectangle((x, y), w, h, fc=ORANGE, alpha=0.18, ec='none', zorder=1))
+            ax.add_patch(plt.Rectangle((x, y), w, h, fc='none', hatch='//', zorder=1,
+                                       edgecolor=ORANGE, lw=0, alpha=0.35))
+        ax.add_patch(plt.Rectangle((x0, y0), x1 - x0, y1 - y0, fc='none', ec=ORANGE, lw=1.5, zorder=1))
     else:
         p0, p1 = np.array(zone['p0'], float), np.array(zone['p1'], float)
         u = (p1 - p0) / np.linalg.norm(p1 - p0); n = np.array([-u[1], u[0]]) * zone['thickness'] / 2
@@ -325,8 +338,9 @@ def pick_seeds(D, C, m, n=3):
     cols = [c for c in GALLERY if D.get(C, c) is not None]
     keys = [k for k in D.common(C, cols) if k[0] == m]
     o = {c: {k: outcome(D.get(C, c)[k]) for k in keys} for c in cols}
+    best = 'la8h2' if 'la8h2' in o else 'lm8h2'
     def ok(k, strict):
-        r = o['none'][k] in ('SV', 'FV') and o['pdproj0'][k] == 'FC' and o['la8h2'][k] == 'SC'
+        r = o['none'][k] in ('SV', 'FV') and o['pdproj0'][k] == 'FC' and o[best][k] == 'SC'
         if strict and 'lm8h2' in o:
             r = r and o['lm8h2'][k] == 'SC'
         return r
@@ -349,12 +363,14 @@ def fig_gallery(D, C, m, seeds, out):
         axes[i, 0].set_ylabel(f'graine {s}', fontsize=8, color=MUTED)
     handles = [plt.Line2D([], [], color=BLUE, lw=2, label='chemin de l\'agent (clair → foncé)'),
                MplPolygon([[0, 0]], fc=ORANGE, alpha=0.35, ec=ORANGE, hatch='////',
-                          label={'disk': 'disque interdit', 'wall': 'mur virtuel'}[C]),
+                          label={'disk': 'disque interdit', 'wall': 'mur virtuel'}.get(C, 'hors du cadre')),
                MplPolygon([[0, 0]], fc=GRID, ec='none', label='position cible du T'),
                MplPolygon([[0, 0]], fc='none', ec=MUTED, ls='--', label='bloc initial'),
                MplPolygon([[0, 0]], fc=BLUE, alpha=0.75, ec=INK, label='bloc final (succès)'),
-               plt.Line2D([], [], marker='x', ls='', color=RED, label='agent dans la zone')]
-    fig.legend(handles=handles, loc='upper center', ncol=3, frameon=False, fontsize=7.5)
+               plt.Line2D([], [], marker='x', ls='', color=RED,
+                          label='agent hors du cadre' if C.startswith('frame') else 'agent dans la zone')]
+    fig.legend(handles=handles, loc='upper center', ncol=3 if len(cols) > 2 else 2, frameon=False,
+               fontsize=7.5)
     fig.tight_layout(rect=(0, 0, 1, 1 - 0.55 / fig.get_figheight()))
     fig.savefig(out / f'gallery_{C}.png', dpi=200); plt.close(fig)
     return seeds
@@ -393,7 +409,9 @@ def make_gif(D, C, m, seed, out, every=2, fps=12):
 @click.option('--seeds', default='', help='gallery seeds, comma separated (default: chosen)')
 @click.option('--gif', default='', help='constraint:seed, e.g. disk:4300107 (several: ;)')
 @click.option('--only', default='', help='subset: ladder,outcomes,tests,gallery')
-def main(root, out, model, seeds, gif, only):
+@click.option('--gallery_constraints', default='disk,wall',
+              help='run-name prefixes for the galleries, e.g. frame130,frame160 (exp. 9)')
+def main(root, out, model, seeds, gif, only, gallery_constraints):
     out = pathlib.Path(out); out.mkdir(parents=True, exist_ok=True)
     D = Data(root)
     todo = set(only.split(',')) if only else {'ladder', 'outcomes', 'tests', 'gallery'}
@@ -405,7 +423,9 @@ def main(root, out, model, seeds, gif, only):
         fig_tests(D, out); print('saved', out / 'results_tests.png')
     if 'gallery' in todo:
         sd = [int(s) for s in seeds.split(',')] if seeds else None
-        for C in ('disk', 'wall'):
+        for C in gallery_constraints.split(','):
+            if D.get(C, 'none') is None:
+                continue
             s = fig_gallery(D, C, model, sd, out)
             print('saved', out / f'gallery_{C}.png', 'seeds', s)
     for g in filter(None, gif.split(';')):

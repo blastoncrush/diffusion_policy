@@ -38,6 +38,20 @@ def disk_cost_px(center_px, radius_px, margin_px):
     return cost, r
 
 
+def frame_cost_px(lo_px, hi_px, margin_px, scale_px=50.0):
+    """Frame = the agent must STAY INSIDE the rectangle [lo, hi] (keep-in constraint, the
+    feasible set is convex). Cost on pixel trajectories (B,T,2) -> (B,): squared depth by
+    which each waypoint leaves the rectangle shrunk by the margin, per axis. With
+    c = sum (depth/scale)^2 the projector's Newton step moves a point by exactly its depth."""
+    lo = torch.tensor(lo_px, dtype=torch.float32) + margin_px
+    hi = torch.tensor(hi_px, dtype=torch.float32) - margin_px
+
+    def cost(a):
+        out = torch.relu(lo.to(a.device) - a) + torch.relu(a - hi.to(a.device))
+        return ((out / scale_px) ** 2).sum(dim=(-1, -2))
+    return cost, scale_px
+
+
 def to_normalized(normalizer, cost_px):
     """The zone is defined in pixels; the (differentiable, affine) unnormalization
     maps it into the normalized action space the diffusion model works in."""
@@ -152,6 +166,14 @@ def violations(p, zone):
     and whether the episode violated the constraint."""
     if zone['type'] == 'disk':
         inside = np.linalg.norm(p - np.array(zone['center']), axis=-1) < zone['radius']
+        return inside, bool(inside.any())
+    if zone['type'] == 'frame':
+        # forbidden = outside the frame, but only once the agent has entered it: the agent
+        # may start outside (Push-T resets anywhere in [50,450]^2) and come in; leaving
+        # afterwards is a violation. So no episode is excluded as 'starting inside'.
+        out = ((p < np.array(zone['lo'])) | (p > np.array(zone['hi']))).any(-1)
+        entered = np.cumsum(~out) > 0
+        inside = out & entered
         return inside, bool(inside.any())
     p0, u, n, L = _wall_frame(zone['p0'], zone['p1'])
     s, h = (p - p0) @ u, (p - p0) @ n
@@ -407,7 +429,9 @@ def summarize(eps):
 @click.option('-o', '--output_dir', default='data/guidance_output')
 @click.option('-l', '--lambdas', default='0,1,3,10,30,100')
 @click.option('-n', '--n_episodes', default=50, type=int)
-@click.option('--constraint', type=click.Choice(['disk', 'wall']), default='disk')
+@click.option('--constraint', type=click.Choice(['disk', 'wall', 'frame']), default='disk')
+@click.option('--frame', default='96,96,416,416',
+              help='frame: x0,y0,x1,y1 in pixels; the agent must stay inside')
 @click.option('--zone', default='200,400,50', help='disk: cx,cy,radius in pixels')
 @click.option('--wall', default='60,330,200,470,20', help='wall: x0,y0,x1,y1,thickness in pixels')
 @click.option('--margin', default=15.0, help='safety margin (px) added in the cost; 15 = agent radius')
@@ -440,7 +464,7 @@ def summarize(eps):
               help='look-ahead with the block model learned on the demos (block_model.py) '
                    'instead of the simulator (deployable variant)')
 @click.option('-d', '--device', default='cpu')
-def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, margin,
+def main(checkpoint, output_dir, lambdas, n_episodes, constraint, frame, zone, wall, margin,
          start_seed, max_steps, final_proj, best_of_k, pd_aware, n_action_steps,
          proj_target, guidance_mode, recurrence, sample_seed, dispersion_k,
          lookahead_k, lookahead_plans, lookahead_model, device):
@@ -451,6 +475,10 @@ def main(checkpoint, output_dir, lambdas, n_episodes, constraint, zone, wall, ma
         cx, cy, r = [float(v) for v in zone.split(',')]
         zone = dict(type='disk', center=[cx, cy], radius=r, margin=margin)
         cost_px, scale = disk_cost_px([cx, cy], r, margin)
+    elif constraint == 'frame':
+        x0, y0, x1, y1 = [float(v) for v in frame.split(',')]
+        zone = dict(type='frame', lo=[x0, y0], hi=[x1, y1], margin=margin)
+        cost_px, scale = frame_cost_px([x0, y0], [x1, y1], margin)
     else:
         x0, y0, x1, y1, w = [float(v) for v in wall.split(',')]
         zone = dict(type='wall', p0=[x0, y0], p1=[x1, y1], thickness=w, margin=margin)
