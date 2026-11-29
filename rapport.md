@@ -23,13 +23,18 @@ Les chiffres ci-dessous sont **confirmés sur 100 graines d'environnement nouvel
   - L'avantage apparent de DPS ne se transfère pas d'un modèle à l'autre.
   - L'auto-récurrence dégrade les résultats.
   - La non-monotonie en λ observée dans l'expérience 1 n'était que du bruit d'échantillonnage.
-- **Bilan (§10) : le résultat n'est satisfaisant qu'à moitié.**
-  - La contrainte est garantie : 0 violation sur 855 épisodes.
-  - Mais la réussite baisse de 30 %, alors que 78 % des conditions initiales sont résolues proprement par au moins une méthode.
-  - De plus, le disque touche presque le T cible (à 1,9 px) : une partie de la perte vient peut-être de son emplacement.
-- **Méthode repensée (§11) :** au lieu de déformer le chemin, on **sélectionne l'intention**. Deux expériences sont à lancer :
-  - un balayage de la position du disque (expérience 6) ;
-  - une sélection de plans par anticipation dans le simulateur, qui donne une borne supérieure (expérience 7).
+- **Bilan intermédiaire (§10) :** la contrainte est garantie (0 violation sur 855 épisodes), mais la réussite baisse de 30 %.
+- **Expérience 6 (§11) : la perte vient de l'usage de la zone pour *finir* la tâche, pas de sa distance au T.**
+  - Une zone que l'agent traverse est gérée sans perte significative par la projection.
+  - Une zone qui sert à la manœuvre finale coûte jusqu'à 40 % de la réussite (rétention liée à l'usage final, ρ = −0,81).
+- **Expérience 7 (§11) : sélectionner l'intention par ses conséquences récupère toute la perte.**
+  - On tire 8 plans projetés, on simule chacun sur 24 pas dans une copie du simulateur, et on garde le meilleur.
+  - Disque : 0,48 → **0,67** (+0,19 [+0,13 ; +0,26]), mur : 0,48 → **0,64** (+0,16 [+0,11 ; +0,22]), avec 0 violation.
+  - C'est la réussite *sans contrainte* (Δ = +0,00 [−0,06 ; +0,07] sur le disque).
+  - Mais le simulateur est un modèle parfait et privilégié : c'est une borne supérieure.
+- **Expérience 8 (§12, à lancer) : la même sélection avec un modèle du bloc appris sur les seules démonstrations.**
+  - Le problème est petit : l'agent est cinématique (trajectoire exacte par le PD) et le bloc est quasi statique.
+  - Hors ligne, l'erreur de prédiction à 24 pas est de 4 px en médiane, contre 33 px pour un bloc immobile.
 
 ## 1. Objectif
 
@@ -405,26 +410,40 @@ Le plafond empirique, calculé sur 10 runs, vaut **0,78**.
 | Exp. 7 : gain net avec anticipation | Sélectionner l'intention est le bon levier. | Remplacer le simulateur par un modèle appris : dynamique du bloc, ou fonction de valeur apprise sur les rollouts. |
 | Exp. 7 : pas de gain | Même un modèle parfait ne trouve pas de meilleure intention parmi les propositions. | L'inférence seule ne suffit pas : il faut adapter la policy (fine-tuning sur les rollouts propres, ou données). |
 
-## 11. Expériences 6 et 7 (à lancer)
+## 11. Expériences 6 et 7 (résultats)
 
 ### Expérience 6 : où la contrainte coûte-t-elle de la réussite ?
 
-On place le disque (rayon 50) en **7 positions**, dont l'écart au T cible va de 2 à 141 px. Sur chacune, on compare la policy sans contrainte et la projection PD seule (`pdproj0`). Le modèle est `train_0`, avec les graines 4300100 à 4300199 (`job_exp6.sh`, 14 tâches d'environ 25 min).
+On place le disque (rayon 50) en **7 positions**, dont l'écart au T cible va de 2 à 141 px. Sur chacune, on compare la policy sans contrainte (`none`) et la projection PD seule (`pdproj0`). Le modèle est `train_0`, avec les graines 4300100 à 4300199 (`job_exp6.sh`, analyse `guidance_geometry.py`). Toutes les violations de `pdproj0` sont nulles, donc sa réussite est aussi sa réussite sans violation.
 
-| Centre | (200,400) | (110,260) | (330,200) | (256,430) | (380,400) | (110,110) | (400,130) |
+| Centre | Écart au T (px) | Fréquentation (viol. `none`) | Endgame | Réussite `none` | Réussite `pdproj0` | Rétention | Δ réussite [IC 95 %] |
 |---|---|---|---|---|---|---|---|
-| Écart au T (px) | 2 | 35 | 42 | 58 | 80 | 97 | 141 |
+| (200,400) | 2 | 0,82 | 0,25 | 0,51 | 0,36 | 0,71 | −0,15 [−0,27 ; −0,02] |
+| (110,260) | 35 | 0,75 | 0,02 | 0,52 | 0,46 | 0,90 | −0,05 [−0,19 ; +0,08] |
+| (330,200) | 42 | 0,86 | **0,44** | 0,50 | 0,30 | **0,60** | −0,20 [−0,31 ; −0,07] |
+| (256,430) | 58 | 0,76 | 0,23 | 0,49 | 0,41 | 0,83 | −0,08 [−0,22 ; +0,05] |
+| (380,400) | 80 | 0,46 | 0,00 | 0,52 | 0,44 | 0,85 | −0,08 [−0,19 ; +0,04] |
+| (110,110) | 97 | 0,13 | 0,00 | 0,51 | 0,52 | 1,02 | +0,01 [−0,07 ; +0,09] |
+| (400,130) | 141 | 0,20 | 0,02 | 0,51 | 0,50 | 0,98 | −0,01 [−0,11 ; +0,09] |
 
-**Mesures** (`guidance_geometry.py`) :
-- la *rétention*, c'est-à-dire la réussite de `pdproj0` divisée par la réussite sans contrainte ;
-- la *fréquentation*, c'est-à-dire la violation sans contrainte ;
-- la part des succès qui passent par le disque pendant les 30 derniers pas, appelée *endgame*.
+*Fréquentation : part des épisodes sans contrainte qui entrent dans le disque. Endgame : part des succès sans contrainte qui entrent dans le disque pendant leurs 30 derniers pas. Rétention : réussite `pdproj0` / réussite `none`. n = 93 à 98 par position (épisodes qui ne démarrent pas dans le disque).*
 
-Avec le disque actuel et `train_0`, la rétention vaut 0,71 et l'endgame 0,25.
+![Expérience 6](rapport_figures/geometry.png)
 
-**Critère fixé à l'avance.**
-- **H6 :** la rétention augmente avec l'écart (Spearman ρ > 0), et elle est ≥ 0,9 pour les trois positions les plus éloignées.
-- La position (200, 400) sert de contrôle de reproductibilité : le run `pdproj0` est identique à `confirm/disk_pdproj0_m0`, à la non-déterminisme CUDA près.
+**Contrôles.**
+- La réussite sans contrainte vaut 0,49 à 0,52 à toutes les positions, comme attendu : la policy non contrainte ne voit pas le disque.
+- La position (200, 400) reproduit exactement `confirm/disk_pdproj0_m0` (Δ = 0 sur 95 épisodes).
+
+**Verdict de H6 : rempli en partie.**
+- La rétention augmente bien avec l'écart (ρ de Spearman = +0,68), mais pas significativement avec 7 positions (p = 0,09).
+- Parmi les trois positions les plus éloignées, deux ont une rétention ≥ 0,9 (1,02 et 0,98). La troisième, (380, 400), reste à 0,85, mais son IC de Δ contient 0.
+
+**Ce qui prédit la perte : l'usage final de la zone, pas la distance.**
+- La rétention est fortement liée à la part d'endgame (ρ = −0,81, p = 0,03).
+- La pire position, (330, 200), n'est pas la plus proche (42 px). C'est celle que l'agent utilise le plus pour finir la tâche (44 % des succès).
+- À l'inverse, (110, 260) est traversé par 75 % des épisodes sans contrainte, mais presque jamais en fin de tâche : la rétention y vaut 0,90, sans perte significative.
+- **La projection gère proprement une zone que l'on traverse. Elle coûte cher sur une zone qui sert à finir la tâche** : là, il faut une autre stratégie de finition, que la déformation locale d'un plan ne trouve pas.
+- La position du disque de référence (2 px, endgame 0,25) est donc défavorable sans être la pire. La perte de 30 % du §10 vient en partie de cet emplacement, mais un emplacement banal (endgame ≈ 0,2) coûte encore 15 à 20 %.
 
 ### Expérience 7 : proposer, simuler, sélectionner
 
@@ -434,29 +453,105 @@ Avec le disque actuel et `train_0`, la rétention vaut 0,71 et l'endgame 0,25.
 3. La même méthode continue ensuite pendant M plans de plus, soit 8 × (M + 1) pas d'anticipation.
 4. On garde le plan dont l'anticipation atteint la plus grande couverture. Toute violation y est pénalisée de 10.
 
-**Ce que la méthode est, et ce qu'elle n'est pas.**
-- Le simulateur sert de **modèle parfait et privilégié** du bloc. Cette méthode n'est donc pas déployable telle quelle.
-- Elle mesure la **borne supérieure** de ce que la sélection d'intention peut apporter.
-- Elle ne change pas la policy : tous les plans viennent de sa distribution.
+Le simulateur sert de **modèle parfait et privilégié** du bloc : la méthode mesure la **borne supérieure** de ce que la sélection d'intention peut apporter. Elle ne change pas la policy : tous les plans viennent de sa distribution.
 
-**Fidélité de la copie.** L'état copié comprend les positions et les vitesses de l'agent et du bloc. Sur 20 épisodes et 24 pas avec contacts, l'écart des keypoints est nul en médiane et de 0,19 px au p90. Il atteint 80 px une fois sur 20, quand une bifurcation de contact diverge, car le cache de contacts de pymunk n'est pas copié.
+**Fidélité de la copie.** L'état copié comprend les positions et les vitesses de l'agent et du bloc. Sur 20 épisodes et 24 pas avec contacts, l'écart des keypoints est nul en médiane et de 0,19 px au p90. Il atteint 80 px une fois sur 20, quand une bifurcation de contact diverge, car le cache de contacts de pymunk n'est pas copié. Cette imprécision ne peut que *réduire* le gain mesuré.
 
-`job_exp7.sh` comprend 12 tâches, avec les graines de confirmation et les 3 modèles. Les runs sont écrits dans `confirm/` pour être appariés avec les expériences 3 et 5.
+**Résultats** (3 modèles regroupés, n = 285 pour le disque, 288 pour le mur, `job_exp7.sh`) :
 
-| Nom | Contrainte | Anticipation | Comparé à |
+| Contrainte | Config | P(SC) | Violation | Réussite | Par modèle (`train_0/1/2`) | s / plan |
+|---|---|---|---|---|---|---|
+| disque | `none` | 0,12 | 0,80 | 0,67 | 0,12 / 0,09 / 0,15 | 7,7 |
+| disque | `pdproj0` | 0,48 | 0,00 | 0,48 | 0,36 / 0,56 / 0,52 | 8,3 |
+| disque | `la8h0` (8 plans, 8 pas) | 0,58 | 0,00 | 0,58 | 0,58 / 0,58 / 0,57 | 13 |
+| disque | **`la8h2` (8 plans, 24 pas)** | **0,67** | **0,00** | 0,67 | 0,71 / 0,66 / 0,64 | 36 |
+| mur | `none` | 0,29 | 0,56 | 0,66 | 0,23 / 0,34 / 0,30 | — |
+| mur | `pdproj0` | 0,48 | 0,00 | 0,48 | 0,41 / 0,54 / 0,49 | 8,3 |
+| mur | **`la8h2`** | **0,64** | **0,00** | 0,64 | 0,69 / 0,61 / 0,62 | 36 |
+
+![Confirmation, expériences 3, 5 et 7](rapport_figures/confirm.png)
+
+**Verdict des critères fixés à l'avance** (Holm sur 3 tests ; tous restent significatifs) :
+- **H7a, remplie :** `la8h2` − `pdproj0` = **+0,19 [+0,13 ; +0,26]** (p = 5·10⁻⁹). Sélectionner l'intention aide.
+- **H7b, remplie :** `la8h2` − `la8h0` = **+0,09 [+0,04 ; +0,15]** (p = 0,001). L'horizon de la sélection compte : tirer plusieurs plans et juger leur effet immédiat apporte +0,10, juger leurs conséquences sur 24 pas apporte encore +0,09.
+- **H7c, remplie pour le critère principal :** sur le mur, `la8h2` − `pdproj0` = **+0,16 [+0,11 ; +0,22]** (p = 2·10⁻⁹).
+  - Le critère secondaire n'est pas rempli : la couverture maximale médiane des échecs *baisse* (0,34 → 0,16).
+  - C'est un effet de sélection : les épisodes sauvés sont ceux où l'agent atteignait le bloc, et les échecs qui restent sont les cas où il ne l'atteint jamais.
+- **Gain relatif à l'écart restant :** (0,67 − 0,48) / (0,78 − 0,48) = **0,63**.
+
+**La contrainte ne coûte plus rien en réussite.**
+- Sur le disque, `la8h2` sans violation égale la réussite *sans contrainte* : +0,00 [−0,06 ; +0,07].
+- Sur le mur, l'écart est de −0,02 [−0,09 ; +0,05].
+- Ceci avec 0 violation sur 573 épisodes.
+
+**Deux réserves.**
+1. **La sélection améliore aussi la policy elle-même.** Avec `train_0`, `la8h2` atteint 0,71, au-dessus de la réussite *sans contrainte* de ce modèle (0,51). Une partie du gain est donc générique (choisir le plan qui avance le plus) et pas propre à la contrainte. La bonne lecture est : « avec sélection, la policy contrainte fait aussi bien que la policy libre sans sélection ». Le coût de la contrainte *à sélection égale* n'est pas encore mesuré (contrôle `freela8h2` de l'expérience 8).
+2. **Le calcul est 4,4 fois plus cher** (36 s par plan sur P100, contre 8,3) et utilise un simulateur privilégié. La méthode n'est pas déployable telle quelle.
+
+**Interprétation.** La policy propose déjà de bonnes intentions dans la majorité des cas. Ce qui manquait, c'est un critère qui juge un plan sur ses **conséquences** pour la tâche, et non sur son coût local. La guidance du débruitage ne peut pas fournir ce critère : le coût qu'elle suit ne voit que les 16 pas du plan et l'agent, jamais le bloc.
+
+## 12. Bilan et expérience 8 (à lancer)
+
+### Les résultats sont-ils satisfaisants ?
+
+**Oui pour la question scientifique, pas encore pour la méthode.**
+- La contrainte est garantie (0 violation) par un filtre de sécurité exact : la projection de la trajectoire PD (§9).
+- La perte de réussite qui restait vient de l'**intention**, et non du chemin (expérience 6 : elle se concentre là où la zone sert à finir la tâche).
+- La sélection de l'intention par ses conséquences la **récupère entièrement** (expérience 7).
+- Mais ce dernier résultat repose sur un simulateur parfait. Tant que ce simulateur n'est pas remplacé par un modèle appris, c'est une borne supérieure, pas une méthode.
+
+### Expérience 8 : sélection par un modèle appris sur les démonstrations
+
+**Pourquoi un modèle appris est réaliste ici.** Deux propriétés de Push-T rendent le problème petit :
+- **L'agent est un corps cinématique** piloté par un PD connu. Son chemin au sous-pas est une fonction exacte de (position, vitesse, consigne), contacts compris. Sur les démonstrations, le PD rejoué retrouve les positions enregistrées à 1·10⁻⁵ px près.
+- **Le bloc est quasi statique** (`space.damping = 0` : toute vitesse disparaît à chaque sous-pas). Son déplacement sur un pas de commande ne dépend que de sa pose et du chemin balayé par l'agent.
+
+**Modèle** (`block_model.py`).
+- Δpose du bloc (dans le repère du bloc) = porte × MLP(chemin de l'agent sur les 10 sous-pas, exprimé dans le repère du bloc).
+- Le repère du bloc rend le modèle invariant par translation et rotation.
+- La porte de contact est géométrique : si aucun point du chemin n'est à moins de 18 px du T, le bloc ne bouge pas, exactement. Le modèle ne peut donc pas dériver loin du bloc.
+- **Entraîné uniquement sur les 206 démonstrations** (25 444 transitions, 10 % des épisodes réservés au test), sans aucune interaction avec le simulateur. L'entraînement prend 12 s sur CPU.
+
+**Validation hors ligne** (épisodes de démonstration réservés) :
+
+| Mesure | Modèle appris | Bloc statique (référence) |
+|---|---|---|
+| Contacts manqués par la porte | 0,08 % des transitions | — |
+| Erreur à 1 pas, pas avec contact (keypoints, px) | 0,90 | 4,10 |
+| Erreur en boucle ouverte à 8 pas, médiane / p90 (px) | 1,4 / 5,4 | 6,9 / 46,4 |
+| Erreur en boucle ouverte à 24 pas, médiane / p90 (px) | 4,2 / 19,5 | 33,0 / 123,2 |
+
+RANKING_CHECK
+
+**Variante déployable** (`--lookahead_model data/block_model.pt`). La sélection reste la même, mais l'anticipation ne touche jamais le simulateur :
+- l'agent suit la loi PD exacte ;
+- le bloc se déplace selon le modèle appris ;
+- les copies de l'environnement ne servent qu'à calculer l'observation (keypoints) et la couverture de la pose prédite.
+
+**Expérience** (`job_exp8.sh`, 12 tâches, graines de confirmation, 3 modèles, runs écrits dans `confirm/`) :
+
+| Nom | Contrainte | Sélection | Comparé à |
 |---|---|---|---|
-| `disk_la8h0` | disque | K = 8, 8 pas | `disk_pdproj0` |
-| `disk_la8h2` | disque | K = 8, 24 pas | `disk_pdproj0`, `disk_la8h0` |
-| `wall_pdproj0` | mur | aucune (contrôle) | `wall_none` |
-| `wall_la8h2` | mur | K = 8, 24 pas | `wall_pdproj0` |
+| `disk_lm8h2` | disque | modèle appris, K = 8, 24 pas | `disk_pdproj0`, `disk_la8h2` |
+| `wall_lm8h2` | mur | modèle appris, K = 8, 24 pas | `wall_pdproj0`, `wall_la8h2` |
+| `disk_lm8h0` | disque | modèle appris, K = 8, 8 pas | `disk_la8h0` |
+| `disk_freela8h2` | aucune (disque hors du plateau) | simulateur, K = 8, 24 pas | `disk_la8h2` (contrôle) |
 
-**Critères fixés à l'avance** (3 modèles regroupés, Holm sur 3 tests) :
-- **H7a :** `disk_la8h2` − `disk_pdproj0`, avec un IC de ΔP(SC) au-dessus de 0. Sélectionner l'intention aide.
-- **H7b :** `disk_la8h2` − `disk_la8h0`, avec un IC au-dessus de 0. L'horizon de la sélection compte, et le gain ne vient pas du seul fait de tirer plusieurs plans.
-- **H7c :** `wall_la8h2` − `wall_pdproj0`, avec un IC au-dessus de 0. On vérifie aussi que la couverture maximale des échecs sur le mur augmente, ce qui indiquerait que l'agent atteint le bloc.
-- On rapporte aussi le gain *relatif à l'écart restant* : (P(SC) − 0,48) / (0,78 − 0,48).
+**Critères fixés à l'avance** (3 modèles regroupés) :
+- **H8a :** `disk_lm8h2` − `disk_pdproj0` > 0 (IC au-dessus de 0). Le modèle appris suffit pour sélectionner une meilleure intention.
+- **H8b :** `wall_lm8h2` − `wall_pdproj0` > 0. Holm sur H8a et H8b.
+- **H8c (part du gain oracle conservée) :** (lm8h2 − pdproj0) / (la8h2 − pdproj0) ≥ 0,5 sur le disque. On rapporte aussi `disk_lm8h2` − `disk_la8h2` avec son IC.
+- **Contrôle :** la réussite de `disk_freela8h2` (sélection oracle sans contrainte), comparée à `disk_la8h2` sans violation, donne le coût de la contrainte à sélection égale. Cette quantité est rapportée, sans hypothèse.
 
-## 12. Positionnement
+**Décision après l'expérience 8 :**
+
+| Résultat | Conclusion | Suite |
+|---|---|---|
+| H8a et H8c remplies | Méthode complète et déployable : filtre de sécurité exact + sélection d'intention par un modèle appris sur les démonstrations. | Rédaction. Ouverture : distiller la sélection dans la policy pour supprimer le surcoût de calcul. |
+| H8a remplie, H8c non | Le modèle aide mais son erreur limite le gain. | Améliorer le modèle : données de rollouts de la policy (hors distribution des démos), ensemble pour pénaliser l'incertitude. |
+| H8a non remplie | L'erreur du modèle annule la sélection. | Remplacer la dynamique par une fonction de valeur apprise sur les rollouts de l'expérience 7. |
+
+## 13. Positionnement
 
 - **Diffuser** (Janner et al., 2022) guide déjà la planification par diffusion avec des gradients de récompense, et **classifier guidance** (Dhariwal & Nichol, 2021) en est l'origine. Notre §2.1 en est une application directe, avec les mêmes approximations.
 - **DPS** (Chung et al., 2023) et **Universal Guidance** (Bansal et al., 2023) proposent respectivement le gradient rétropropagé à travers le réseau, et les pas « backward » et l'auto-récurrence. Ils sont testés comme ablations (§8). DPS s'y montre nettement plus efficace que le gradient sur Â_0, au prix d'un coût multiplié par trois. L'auto-récurrence, utile quand la cible est proche des données, nuit quand la contrainte est arbitraire.
@@ -465,7 +560,7 @@ Avec le disque actuel et `train_0`, la rétention vaut 0,71 et l'endgame 0,25.
 
 **Ce qui distingue ce travail.** Ces travaux raisonnent sur le **plan**. Nous montrons que, pour un robot commandé en position, **le plan n'est pas la trajectoire** : la décomposition `cmd` / `track` montre qu'une fois le plan corrigé, toutes les violations restantes viennent du suivi bas niveau. Un coût **conscient de la dynamique**, exact pour le contrôleur, suivi d'une projection de la trajectoire *exécutée*, les élimine (0 violation sur 285 épisodes et 3 modèles, §7).
 
-## 13. Limites
+## 14. Limites
 
 - **Une seule tâche,** en 2D, avec un contrôleur PD linéaire et connu. Sur un robot réel, il faudrait un modèle de suivi appris ou identifié, et l'exactitude du §2.4 ne serait plus garantie.
 - **Des obstacles virtuels uniquement,** qui ne contraignent ni le bloc ni la physique.
@@ -475,20 +570,24 @@ Avec le disque actuel et `train_0`, la rétention vaut 0,71 et l'endgame 0,25.
 - **La limite de 300 pas pèse sur les résultats.** Une part des échecs sur le disque sont des quasi-succès interrompus par le temps (§7). Les comparaisons restent valables, puisque toutes les méthodes ont la même limite, mais les taux absolus en dépendent.
 - **L'horizon de planification est court (16 pas).** Une contrainte qui exige un long détour, comme le mur, échoue *avant* toute question de guidance. Il faudrait un planificateur de plus haut niveau.
 - **Plafond de l'expérience 3 :** il n'est calculé que sur 6 runs (0,68), puis 10 runs (0,78), et reste sous-estimé : il valait 0,94 avec 61 runs sur les graines de développement.
-- **Emplacement du disque :** il est à 1,9 px du T cible (§10). L'expérience 6 mesure l'effet de ce choix.
+- **Emplacement du disque :** il est à 1,9 px du T cible (§10). L'expérience 6 montre que la perte dépend de l'usage final de la zone ; un seul modèle (`train_0`) et 7 positions y ont été testés.
+- **Sélection par anticipation :** l'expérience 7 utilise un simulateur privilégié, et coûte 4,4 fois plus de calcul (36 s par plan sur P100, très loin du temps réel). Le modèle appris de l'expérience 8 lève le premier point, pas le second ; distiller la sélection dans la policy le lèverait.
+- **Modèle appris du bloc :** il repose sur deux propriétés propres à Push-T (agent cinématique, bloc quasi statique). Sur une tâche dynamique, il faudrait apprendre aussi les vitesses.
 - **λ de DPS :** il ne se transfère pas d'un modèle à l'autre (§9). Toute méthode dont le pas dépend de la jacobienne du réseau doit être recalibrée pour chaque modèle.
 
-## 14. Reproductibilité
+## 15. Reproductibilité
 
 | Fichier | Rôle |
 |---|---|
 | `diffusion_policy/policy/diffusion_unet_lowdim_policy.py` | Guidance (`x0`, `dps`, `backward`), auto-récurrence, projection finale, best‑of‑K, proxy hors distribution (`plan_denoising_loss`) |
-| `guidance_experiment.py` | Coûts (disque, mur, version PD), modèle PD linéaire, rollouts groupés, métriques et diagnostics, sélection par anticipation (`lookahead_select`, `--lookahead_k`, `--lookahead_plans`) |
+| `guidance_experiment.py` | Coûts (disque, mur, version PD), modèle PD linéaire, rollouts groupés, métriques et diagnostics, sélection par anticipation (`lookahead_select`, `--lookahead_k`, `--lookahead_plans`, `--lookahead_model`) |
 | `guidance_stats.py` | Tests appariés, matrices de transition, plafond, regroupement des modèles, `--compare`, `--check_identical` |
 | `guidance_schedule.py` | Figure du §2.2 |
 | `guidance_plot.py`, `guidance_compare.py`, `guidance_replan.py`, `guidance_confirm_plot.py` | Figures des expériences 1, 1 bis, 2, 3 et 5 |
 | `guidance_geometry.py` | Analyse et figure de l'expérience 6 |
-| `job_variants.sh`, `job_replan.sh`, `job_confirm.sh`, `job_ablation.sh`, `job_exp5.sh`, `job_exp6.sh`, `job_exp7.sh` | Jobs SLURM |
+| `block_model.py` | Modèle du bloc appris sur les démonstrations : entraînement et validation hors ligne (expérience 8) |
+| `block_model_check.py` | Classement des candidats : modèle appris contre simulateur, sur les plans de la policy |
+| `job_variants.sh`, `job_replan.sh`, `job_confirm.sh`, `job_ablation.sh`, `job_exp5.sh`, `job_exp6.sh`, `job_exp7.sh`, `job_exp8.sh` | Jobs SLURM |
 
 **Lancer les expériences 3 et 4** depuis le nœud de login (`gpu-gw.enst.fr`) :
 
@@ -506,6 +605,8 @@ sbatch job_ablation.sh
 **Lancer l'expérience 5 :** `git pull && mkdir -p logs && sbatch job_exp5.sh`.
 
 **Lancer les expériences 6 et 7 :** `git pull && mkdir -p logs && sbatch job_exp6.sh && sbatch job_exp7.sh`, puis `python guidance_geometry.py` pour l'analyse de l'expérience 6.
+
+**Lancer l'expérience 8 :** entraîner le modèle sur le Mac (`python block_model.py`, 12 s), le copier avec `scp data/block_model.pt <login>@gpu-gw.enst.fr:~/diffusion_policy/data/`, puis `git pull && sbatch job_exp8.sh` sur le cluster.
 
 **Analyse :**
 

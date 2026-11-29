@@ -23,7 +23,7 @@ plt.rcParams.update({'font.size': 9, 'axes.edgecolor': MUTED, 'axes.labelcolor':
                      'xtick.color': MUTED, 'ytick.color': MUTED, 'axes.spines.top': False,
                      'axes.spines.right': False, 'figure.facecolor': 'white'})
 CONFIGS = ['none', 'guid10', 'proj3', 'm25proj30', 'pd30', 'pdpd30',
-           'pdproj0', 'bwpd1', 'dps30', 'dpspdpd30', 'la8h0', 'la8h2']
+           'pdproj0', 'bwpd1', 'dps30', 'dpspdpd30', 'la8h0', 'la8h2', 'lm8h0', 'lm8h2']
 rng = np.random.default_rng(0)
 
 

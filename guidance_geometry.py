@@ -92,11 +92,15 @@ def main(root, output):
     ax = axes[1]
     ax.grid(color=GRID, lw=0.8); ax.set_axisbelow(True)
     ax.axhline(1, color=MUTED, lw=1, ls='--')
-    ax.plot([r['gap'] for r in rows], [r['ret'] for r in rows], 'o-', color=BLUE, ms=7, lw=2,
-            mec='white', mew=2)
-    ax.set_xlabel('Écart entre le disque et le T cible (px)')
+    for r in rows:
+        ax.plot(r['endgame'], r['ret'], 'o', color=BLUE, ms=8, mec='white', mew=2)
+        ax.annotate(f"{r['gap']:.0f} px", (r['endgame'], r['ret']), xytext=(6, -3),
+                    textcoords='offset points', fontsize=7, color=MUTED)
+    ax.set_xlabel('Part des succès sans contrainte qui finissent par le disque')
     ax.set_ylabel('Rétention de la réussite')
-    ax.set_xlim(-5, 150); ax.set_ylim(0.4, 1.1)
+    ax.set_title('Rétention vs usage final de la zone (étiquette : écart au T)', fontsize=9,
+                 color=INK)
+    ax.set_xlim(-0.03, 0.5); ax.set_ylim(0.4, 1.1)
     fig.tight_layout()
     out = pathlib.Path(output); out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=200)
