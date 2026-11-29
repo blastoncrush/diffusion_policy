@@ -55,25 +55,55 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
             num_inference_steps = noise_scheduler.config.num_train_timesteps
         self.num_inference_steps = num_inference_steps
 
-        # cost guidance: guidance_cost maps a *normalized* action trajectory
-        # (B,T,Da) to a per-sample cost (B,). Disabled by default.
+        # ---- inference-time cost guidance (no retraining). Disabled by default. ----
+        # guidance_cost: normalized action trajectory (B,T,Da) -> per-sample cost (B,)
         self.guidance_cost = None
         self.guidance_scale = 0.0
+        # 'x0'      : eps <- eps + lambda*sqrt(1-abar_t) * grad_{x0} c(x0_hat), the gradient
+        #             is taken w.r.t. the Tweedie estimate x0_hat with eps held fixed
+        #             (i.e. d x0_hat / d x_t approximated by 1/sqrt(abar_t)).
+        # 'dps'     : same update but the gradient is back-propagated through eps_theta
+        #             (Diffusion Posterior Sampling, Chung et al. 2023):
+        #             eps <- eps + lambda*sqrt(1-abar_t)*sqrt(abar_t) * grad_{x_t} c(x0_hat(x_t)).
+        #             Identical to 'x0' if the Jacobian of eps_theta were zero.
+        # 'backward': constant-size step on x0_hat (backward guidance, Bansal et al. 2023):
+        #             x0' = x0_hat + lambda * (guidance_backward(x0_hat) - x0_hat), lambda in [0,1],
+        #             then eps is recomputed so that the DDPM step uses x0'.
+        self.guidance_mode = 'x0'
+        self.guidance_backward = None
+        # self-recurrence (Bansal et al. 2023): at every noise level, re-noise x_{t-1} -> x_t
+        # and denoise again, R times (R=1: plain DDPM). A cheap stochastic/Langevin-like
+        # sampler that lets the guidance act several times per level.
+        self.recurrence = 1
         # optional post-hoc projection: callable mapping a normalized action
         # trajectory (B,T,Da) to a corrected one, applied after the last
-        # denoising step (where sqrt(1-abar_t) -> 0 and guidance vanishes).
+        # denoising step (where the guidance step vanishes, see rapport.md).
         self.guidance_project = None
         # best-of-K: draw K samples per observation, keep the lowest-cost one.
         self.best_of_k = 1
+        self._last_plan = None
 
-    def _guide(self, eps, x_t, t):
+    def _guide(self, eps, x_t, t, local_cond=None, global_cond=None):
+        Da = self.action_dim
         abar = self.noise_scheduler.alphas_cumprod[t].to(x_t.device, x_t.dtype)
+        lam = self.guidance_scale
+        if self.guidance_mode == 'dps':
+            with torch.enable_grad():
+                xt = x_t.detach().requires_grad_(True)
+                e = self.model(xt, t, local_cond=local_cond, global_cond=global_cond)
+                x0 = (xt - (1 - abar).sqrt() * e) / abar.sqrt()
+                grad, = torch.autograd.grad(self.guidance_cost(x0[..., :Da]).sum(), xt)
+            return e.detach() + lam * (1 - abar).sqrt() * abar.sqrt() * grad
+        x0 = (x_t - (1 - abar).sqrt() * eps) / abar.sqrt()
+        if self.guidance_mode == 'backward':
+            x0a = x0[..., :Da]
+            x0a_new = x0a + lam * (self.guidance_backward(x0a.detach()) - x0a)
+            eps_a = (x_t[..., :Da] - abar.sqrt() * x0a_new) / (1 - abar).sqrt()
+            return torch.cat([eps_a, eps[..., Da:]], dim=-1)
         with torch.enable_grad():
-            # cost evaluated on the predicted clean trajectory (eps held fixed)
-            x0 = ((x_t - (1 - abar).sqrt() * eps) / abar.sqrt()).detach().requires_grad_(True)
-            cost = self.guidance_cost(x0[..., :self.action_dim]).sum()
-            grad, = torch.autograd.grad(cost, x0)
-        return eps + self.guidance_scale * (1 - abar).sqrt() * grad
+            x0 = x0.detach().requires_grad_(True)
+            grad, = torch.autograd.grad(self.guidance_cost(x0[..., :Da]).sum(), x0)
+        return eps + lam * (1 - abar).sqrt() * grad
 
     # ========= inference  ============
     def conditional_sample(self, 
@@ -94,26 +124,37 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
     
         # set step values
         scheduler.set_timesteps(self.num_inference_steps)
+        guided = self.guidance_cost is not None and self.guidance_scale > 0
 
         for t in scheduler.timesteps:
-            # 1. apply conditioning
-            trajectory = torch.where(condition_mask, condition_data, trajectory)
+            for r in range(self.recurrence):
+                # 1. apply conditioning
+                trajectory = torch.where(condition_mask, condition_data, trajectory)
 
-            # 2. predict model output
-            model_output = model(trajectory, t,
-                local_cond=local_cond, global_cond=global_cond)
+                # 2. predict model output
+                model_output = model(trajectory, t,
+                    local_cond=local_cond, global_cond=global_cond)
 
-            # 2b. cost guidance (no retraining): eps <- eps + lambda * sqrt(1-abar_t) * grad c(x0_hat)
-            # i.e. score <- score - lambda * grad c, as in classifier guidance.
-            if self.guidance_cost is not None and self.guidance_scale > 0:
-                model_output = self._guide(model_output, trajectory, t)
+                # 2b. cost guidance (see self.guidance_mode)
+                if guided:
+                    model_output = self._guide(model_output, trajectory, t,
+                                               local_cond, global_cond)
 
-            # 3. compute previous image: x_t -> x_t-1
-            trajectory = scheduler.step(
-                model_output, t, trajectory, 
-                generator=generator,
-                **kwargs
-                ).prev_sample
+                # 3. compute previous image: x_t -> x_t-1
+                prev = scheduler.step(
+                    model_output, t, trajectory, 
+                    generator=generator,
+                    **kwargs
+                    ).prev_sample
+
+                # 3b. self-recurrence: re-noise x_{t-1} -> x_t and denoise again
+                if r < self.recurrence - 1:
+                    a_t = scheduler.alphas[t].to(prev.device, prev.dtype)
+                    noise = torch.randn(prev.shape, dtype=prev.dtype, device=prev.device,
+                                        generator=generator)
+                    trajectory = a_t.sqrt() * prev + (1 - a_t).sqrt() * noise
+                else:
+                    trajectory = prev
         
         # finally make sure conditioning is enforced
         trajectory = torch.where(condition_mask, condition_data, trajectory)
@@ -125,6 +166,25 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
             trajectory = torch.cat([proj, trajectory[..., Da:]], dim=-1)
 
         return trajectory
+
+    @torch.no_grad()
+    def plan_denoising_loss(self, timesteps=(10, 30, 60), seed=0):
+        """Out-of-distribution proxy for the last plan returned by predict_action:
+        the model's denoising loss on it (a variational bound on -log p, up to
+        constants), averaged over a few fixed noise levels with fixed noise.
+        Returns (B,). Higher = less likely under the learned distribution."""
+        lp = self._last_plan
+        x0 = lp['nsample']
+        g = torch.Generator(device=x0.device).manual_seed(seed)
+        out = []
+        for t in timesteps:
+            noise = torch.randn(x0.shape, generator=g, device=x0.device, dtype=x0.dtype)
+            tt = torch.full((x0.shape[0],), t, device=x0.device, dtype=torch.long)
+            xt = self.noise_scheduler.add_noise(x0, noise, tt)
+            xt = torch.where(lp['cond_mask'], lp['cond_data'], xt)
+            pred = self.model(xt, tt, local_cond=lp['local_cond'], global_cond=lp['global_cond'])
+            out.append(((pred - noise) ** 2)[..., :self.action_dim].mean(dim=(1, 2)))
+        return torch.stack(out).mean(0)
 
 
     def predict_action(self, obs_dict: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
@@ -187,6 +247,8 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
                 cost = self.guidance_cost(nsample[..., :Da]).view(B, K)
             best = cost.argmin(dim=1)
             nsample = nsample.view(B, K, *nsample.shape[1:])[torch.arange(B, device=device), best]
+        self._last_plan = dict(nsample=nsample, cond_data=cond_data, cond_mask=cond_mask,
+                               local_cond=local_cond, global_cond=global_cond)
 
         # unnormalize prediction
         naction_pred = nsample[...,:Da]
