@@ -108,6 +108,7 @@ Le pas de débruitage utilise ε̂ à la place de ε_θ. Le scalaire λ règle l
 | 7 | Sélectionner le plan par ses conséquences (simulateur) | **Gain net** : disque 0,48 → 0,67 (+0,19 [+0,13 ; +0,26]), mur 0,48 → 0,64 (+0,16 [+0,11 ; +0,22]), avec 0 violation. Sélectionner sur 24 pas plutôt que 8 apporte +0,09. Borne supérieure, 4,4 fois plus lente. |
 | 8 | Même sélection avec le modèle appris, et contrôle sans contrainte | **Déployable et utile** : disque +0,12 [+0,06 ; +0,18], mur +0,10 [+0,04 ; +0,16], soit 62 % du gain oracle (critère ≥ 50 % rempli). Sur 8 pas, le modèle appris égale le simulateur (0,58 contre 0,58). Sur 24 pas, il perd 0,07 : l'erreur s'accumule. **Contrôle :** sans contrainte, la sélection oracle atteint 0,90. À sélection égale, la contrainte coûte donc −0,23 [−0,28 ; −0,18]. |
 | 9 | Un cadre que l'agent ne doit pas quitter (3 tailles) | **0 violation** sur 900 épisodes. La sélection apprise dépasse la projection pour les 3 tailles (+0,10, +0,07, +0,04). La rétention s'effondre quand le cadre se resserre (0,68 → 0,38 → 0,09) : il faudrait pousser le bloc depuis l'extérieur (§7). |
+| 10 | Deux contraintes plus dures : cadre de 220 px, barrière au milieu de l'écran | **Barrière :** la sélection apprise passe de 0,04 à 0,17 (+0,13 [+0,09 ; +0,17]) avec 0 violation, mais les échecs restent bloqués contre la barrière. **Cadre de 220 px :** infaisable (0,01 → 0,02, non significatif) (§7.1). |
 
 ## 5. Résultats essentiels
 
@@ -187,6 +188,30 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 - **Conclusion :** aucune méthode à l'inférence ne peut récupérer ces épisodes. Une partie importante des tâches devient *infaisable* sous la contrainte. La sélection trouve les solutions qui existent encore, sans en créer.
 
 ![Galerie, cadre de 320 px](rapport_figures/gallery_frame160.png)
+
+### 7.1 Expérience 10 : cadre de 220 px et barrière au milieu
+
+**But.** Pousser les deux familles de contraintes à l'extrême, en ne comparant que la policy seule et la sélection apprise (`job_exp10.sh`, n = 300 par configuration).
+- **Cadre de 220 px :** la suite de la série 380 → 320 → 260 px.
+- **Barrière :** y = 256, de x = 100 à 412, épaisse de 20 px. Elle coupe la cible en deux. Pour finir la tâche, l'agent doit pousser des deux côtés, donc contourner la barrière par un bout (environ 150 px de détour).
+
+| Contrainte | P(SC) policy seule (violation) | P(SC) sélection apprise | Δ [IC 95 %] | Couverture max. médiane des échecs (sélection) |
+|---|---|---|---|---|
+| Barrière | 0,04 (0,93) | **0,17** | +0,13 [+0,09 ; +0,17], p = 9·10⁻⁹ | 0,28 |
+| Cadre 220 px | 0,01 (0,97) | 0,02 | +0,01 [−0,01 ; +0,03], n.s. | 0,01 |
+
+*La réussite sans contrainte vaut 0,67. La sélection a 0 violation dans les deux cas.*
+
+**Lecture.**
+- **Cadre de 220 px :** la tâche est infaisable. Seuls 2 % des succès sans contrainte restent dans le cadre, et les échecs ont une couverture nulle. C'est le point final de la série de l'expérience 9.
+- **Barrière :** la contrainte reste faisable, et la sélection gagne nettement, mais la rétention n'est que de 0,26.
+  - Les échecs ne sont pas nuls (couverture médiane 0,28) : l'agent pousse le bloc d'un côté, puis reste coincé contre la barrière.
+  - Un contournement prend plus que les 24 pas de l'horizon de sélection. Les candidats qui partent faire le détour n'améliorent pas la couverture dans la fenêtre. Ils sont donc à égalité avec ceux qui poussent contre la barrière, et le premier candidat l'emporte.
+- **Suite (expérience 11) :** on corrige ce critère de sélection de deux façons :
+  - un terme dense, la distance du bloc à la cible en fin de fenêtre ;
+  - un horizon plus long, avec 16 candidats sur 40 pas.
+
+![Trajectoires : policy seule et sélection apprise](poster/poster_6_trajectories.png)
 
 ## 8. Reproductibilité
 
