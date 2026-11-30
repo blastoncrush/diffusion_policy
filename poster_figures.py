@@ -8,10 +8,14 @@ Visuals for an explanatory poster (vector PDF + 300 dpi PNG in poster/).
                            their consequences predicted by the learned block model, best kept
   poster_4_pipeline        the method in one diagram
   poster_5_results         P(success without violation) for every constraint and method
-  poster_6_trajectories    one episode per constraint: free policy / projection / selection
+  poster_6_trajectories    one episode per constraint: free policy / selection
+  poster_7_<C>.gif         animated version of poster 6
+  poster_8_search          a larger search (16 candidates, 40 steps) pays where the task
+                           stays feasible (disk), not on the barrier nor the tight frame
+  poster_9_barrier         why the barrier resists: the agent stays stuck on its side
 
 python poster_figures.py            (about 2 min on CPU: panel 3 samples the policy)
-python poster_figures.py --only 5,6
+python poster_figures.py --only 5,8,9
 """
 import pathlib
 
@@ -30,6 +34,8 @@ from guidance_figures import (AQUA, BLUE, GREY, GRID, INK, MUTED, ORANGE, RED, S
 from guidance_stats import outcome
 
 LIGHT_AQUA = '#9fdcc4'
+DARK_AQUA = '#0b6e4a'   # same method, larger search: same hue, darker
+PURPLE = '#7b5ea7'
 plt.rcParams.update({'font.size': 12, 'axes.titlesize': 13, 'axes.labelsize': 12,
                      'legend.fontsize': 11, 'xtick.labelsize': 11, 'ytick.labelsize': 11,
                      'font.family': 'DejaVu Sans'})
@@ -324,14 +330,16 @@ GROUPS = [('Disque', 'confirm', 'disk'), ('Mur', 'confirm', 'wall'),
           ('Barrière\nau milieu', 'exp10', 'barrier'),
           ('Cadre\n380 px', 'frame', 'frame190'), ('Cadre\n320 px', 'frame', 'frame160'),
           ('Cadre\n260 px', 'frame', 'frame130'), ('Cadre\n220 px', 'exp10', 'frame110')]
-SERIES = [('none', 'Policy seule', MUTED), ('lm8h2', 'Sélection · modèle appris', AQUA)]
+SERIES = [('none', 'Policy seule', MUTED),
+          ('lm8h2', 'Sélection apprise · 8 candidats, 24 pas', AQUA),
+          ('lm16h4d', 'Sélection apprise · 16 candidats, 40 pas', DARK_AQUA)]
 
 
 def fig_results(datas):
     groups = [g for g in GROUPS if datas[g[1]].get(g[2], 'lm8h2') is not None]
     fig, ax = plt.subplots(figsize=(12, 4.8))
     ax.grid(axis='y', color=GRID, lw=0.8); ax.set_axisbelow(True)
-    width = 0.34
+    width = 0.27
     for g, (lab, root, C) in enumerate(groups):
         D = datas[root]
         present = [s for s in SERIES if D.get(C, s[0]) is not None]
@@ -346,7 +354,8 @@ def fig_results(datas):
             lo, hi = boot_ci(sc)
             ax.bar(x, sc.mean(), width * 0.86, color=col, zorder=2)
             ax.plot([x, x], [lo, hi], color=INK, lw=1, zorder=3)
-            ax.text(x, hi + 0.015, f'{100 * sc.mean():.0f}', ha='center', va='bottom', fontsize=11,
+            ax.text(x, hi + 0.015, f'{100 * sc.mean():.0f}', ha='center', va='bottom', fontsize=10,
+                    bbox=dict(fc=SURF, ec='none', pad=0.5, alpha=0.9), zorder=5,
                     color=INK, fontweight='bold' if cfg != 'none' else None)
             if vi > 0.005:
                 ax.text(x, hi + 0.06, f'viol.\n{100 * vi:.0f} %', ha='center', va='bottom',
@@ -358,11 +367,12 @@ def fig_results(datas):
     handles = [plt.Rectangle((0, 0), 1, 1, color=col, label=name) for _, name, col in SERIES]
     handles.append(plt.Line2D([], [], color=INK, lw=1.4, ls=(0, (4, 3)),
                               label='réussite de la policy seule (sans contrainte)'))
-    ax.legend(handles=handles, loc='upper center', ncol=3, frameon=False, fontsize=11,
-              bbox_to_anchor=(0.5, 1.12))
-    ax.text(1.0, -0.2, 'Graines nouvelles × 3 modèles (n ≈ 290 épisodes par barre), IC 95 %. '
-            'Sélection : 0 violation partout. En rouge : violations de la policy seule.',
-            transform=ax.transAxes, ha='right', fontsize=9, color=MUTED)
+    ax.legend(handles=handles, loc='upper center', ncol=2, frameon=False, fontsize=11,
+              bbox_to_anchor=(0.5, 1.2))
+    ax.text(0.0, -0.2, 'Graines nouvelles × 3 modèles (n ≈ 290 épisodes par barre), IC 95 %. '
+            'Sélection : 0 violation partout. En rouge : violations de la policy seule.\n'
+            'Recherche à 16 candidats et 40 pas : testée sur le disque, la barrière et le cadre de 320 px.',
+            transform=ax.transAxes, ha='left', va='top', fontsize=9, color=MUTED)
     save(fig, 'poster_5_results')
 
 
@@ -412,12 +422,108 @@ def gifs(datas, model=0):
         print('saved', p)
 
 
+# ------------------------------------------------------------------ 8. search budget
+SEARCH = [('none', 'Policy\nseule'), ('lm8h2', 'Sélection\n8 cand. · 24 pas'),
+          ('lm16h4d', 'Sélection\n16 cand. · 40 pas')]
+SEARCH_C = [('disk', 'Disque', BLUE), ('frame160', 'Cadre 320 px', PURPLE),
+            ('barrier', 'Barrière', ORANGE)]
+
+
+def fig_search(D):
+    fig, ax = plt.subplots(figsize=(7.6, 4.8))
+    ax.grid(axis='y', color=GRID, lw=0.8); ax.set_axisbelow(True)
+    xs = np.arange(len(SEARCH))
+    for C, lab, col in SEARCH_C:
+        if any(D.get(C, c) is None for c, _ in SEARCH):
+            continue
+        keys = D.common(C, [c for c, _ in SEARCH])
+        sc = {c: np.array([outcome(D.get(C, c)[k]) == 'SC' for k in keys], float) for c, _ in SEARCH}
+        ys = [sc[c].mean() for c, _ in SEARCH]
+        ax.plot(xs, ys, color=col, lw=2, zorder=3)
+        for x, (c, _) in zip(xs, SEARCH):
+            lo, hi = boot_ci(sc[c])
+            ax.plot([x, x], [lo, hi], color=col, lw=1.2, alpha=0.6, zorder=2)
+            ax.plot(x, sc[c].mean(), 'o', ms=9, mfc=col, mec=SURF, mew=2, zorder=4)
+        d = sc['lm16h4d'] - sc['lm8h2']
+        lo, hi = boot_ci(d)
+        sig = lo > 0
+        ax.text(xs[-1] + 0.12, ys[-1], f'{lab}\n{fr(100 * d.mean(), 0, sign=True)} pts'
+                f' [{fr(100 * lo, 0, sign=True)} ; {fr(100 * hi, 0, sign=True)}]',
+                va='center', fontsize=10.5, color=INK, fontweight='bold' if sig else None)
+        if C == 'disk' and D.get(C, 'la8h2') is not None:
+            kk = [k for k in keys if k in D.get(C, 'la8h2')]
+            y = np.mean([outcome(D.get(C, 'la8h2')[k]) == 'SC' for k in kk])
+            ax.plot(1, y, 'D', ms=8, mfc=SURF, mec=col, mew=1.8, zorder=4)
+            ax.annotate('simulateur exact\n(oracle), 8 cand.', xy=(1, y), xytext=(0.32, y + 0.04),
+                        fontsize=9.5, color=MUTED, va='center',
+                        arrowprops=dict(arrowstyle='-', color=MUTED, lw=0.8))
+    cost = {'none': '≈ 8 s', 'lm8h2': '≈ 39 s', 'lm16h4d': '≈ 97 s'}
+    ax.set_xticks(xs)
+    ax.set_xticklabels([f'{l}\n{cost[c]} / plan' for c, l in SEARCH], fontsize=10.5)
+    ax.set_xlim(-0.3, len(SEARCH) - 1 + 0.95)
+    ax.set_ylim(0, 0.8)
+    ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8]); ax.set_yticklabels(['0', '20', '40', '60', '80'])
+    ax.set_ylabel('succès sans violation (%)')
+    for sp in ('top', 'right'):
+        ax.spines[sp].set_visible(False)
+    ax.set_title('Chercher plus loin paie tant que la tâche reste faisable', loc='left',
+                 color=INK, fontsize=13)
+    ax.text(0, -0.27, 'n ≈ 290 épisodes appariés par point, IC 95 % ; écart = 16 cand. − 8 cand. '
+            '(gras : significatif). Temps : GPU P100, 25 épisodes en lot.',
+            transform=ax.transAxes, fontsize=8.5, color=MUTED)
+    save(fig, 'poster_8_search')
+
+
+# ------------------------------------------------------------------ 9. barrier diagnosis
+def fig_barrier(D, cfg='lm16h4d', last=100):
+    E = D.get('barrier', cfg)
+    if E is None:
+        return
+    zone = D.zone['barrier']
+    groups = {True: [], False: []}
+    switches = {True: [], False: []}
+    for k, e in E.items():
+        ok = outcome(e) == 'SC'
+        p = np.array(e['agent_traj'])
+        groups[ok].append(p[-last:])
+        side = np.sign(p[:, 1] - 256); side = side[side != 0]
+        switches[ok].append(int((np.diff(side) != 0).sum()))
+    from matplotlib.colors import LinearSegmentedColormap
+    cmap = LinearSegmentedColormap.from_list('dens', [SURF, '#cfe1f7', BLUE, '#0d3a75'])
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 5.0))
+    for ax, ok, title in [(axes[0], True, 'Succès'), (axes[1], False, 'Échecs')]:
+        P = np.concatenate(groups[ok])
+        H, xe, ye = np.histogram2d(P[:, 0], P[:, 1], bins=48, range=[[0, 512], [0, 512]])
+        H = H / H.sum()
+        ax.imshow(H.T, extent=(0, 512, 512, 0), cmap=cmap, vmin=0, vmax=np.percentile(H[H > 0], 98),
+                  interpolation='bilinear', zorder=0)
+        ax.set_xlim(0, 512); ax.set_ylim(512, 0); ax.set_aspect('equal')
+        draw_tee(ax, (256, 256, np.pi / 4), fc='none', ec=MUTED, lw=1.2, ls=(0, (3, 2)), zorder=2)
+        draw_zone(ax, zone)
+        clean(ax)
+        for sp in ax.spines.values():
+            sp.set_visible(True); sp.set_color(GRID)
+        sw = np.array(switches[ok])
+        ax.set_title(f'{title} (n = {len(sw)})', fontsize=13, color=INK, pad=6)
+        ax.text(0.5, -0.04, f'{fr(100 * np.mean(sw == 0), 0)} % ne passent jamais de l\'autre côté',
+                transform=ax.transAxes, ha='center', va='top', fontsize=11, color=INK)
+    fig.suptitle(f'Barrière : où est l\'agent pendant les {last} derniers pas ?\n'
+                 'En échec, il reste plaqué contre la barrière, du côté où il a commencé',
+                 x=0.02, ha='left', fontsize=13, color=INK, y=1.03)
+    fig.text(0.02, -0.1, 'Densité des positions de l\'agent (bleu foncé = fréquent), sélection apprise '
+             '16 cand. · 40 pas. Pointillés : position cible du T.', fontsize=9, color=MUTED)
+    fig.tight_layout()
+    save(fig, 'poster_9_barrier')
+
+
 @click.command()
 @click.option('--only', default='', help='comma-separated panel numbers, e.g. 5,6')
 def main(only):
-    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6', '7'}
+    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6', '7', '8', '9'}
     datas = {'confirm': Data('data/guidance_output/confirm'), 'frame': Data('data/guidance_output/frame'),
              'exp10': Data('data/guidance_output/exp10')}
+    G = 'data/guidance_output/'
+    datas['all'] = Data([G + 'confirm', G + 'frame', G + 'exp10', G + 'exp11'])
     if '1' in todo:
         fig_guidance_fade()
     if '2' in todo:
@@ -425,7 +531,11 @@ def main(only):
     if '4' in todo:
         fig_pipeline()
     if '5' in todo:
-        fig_results(datas)
+        fig_results({k: datas['all'] for k in datas})
+    if '8' in todo:
+        fig_search(datas['all'])
+    if '9' in todo:
+        fig_barrier(datas['all'])
     if '6' in todo:
         fig_trajectories(datas)
     if '7' in todo:

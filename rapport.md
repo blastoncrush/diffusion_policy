@@ -17,6 +17,10 @@ On impose à une Diffusion Policy **déjà entraînée** une contrainte spatiale
   - Avec un modèle du bloc appris sur les seules démonstrations, donc déployable : disque 0,60, mur 0,58. C'est 62 % du gain oracle.
 - **Mais la contrainte coûte toujours environ un quart de la réussite.** La même sélection *sans* contrainte atteint 0,90 : la sélection améliore la policy en général, pas seulement face à la contrainte. À sélection égale, la rétention reste de 0,74, comme sans sélection (0,72).
 - **Expérience 9, un cadre que l'agent ne doit pas quitter :** le filtre garantit encore 0 violation, sur 900 épisodes, et la sélection aide pour chaque taille de cadre. Mais plus le cadre est serré, plus la réussite s'effondre : quand le bloc est près du bord, l'agent ne peut plus le pousser depuis l'extérieur.
+- **Expériences 10 et 11, contraintes plus dures et recherche plus large :**
+  - Une sélection apprise plus large (16 candidats sur 40 pas) atteint **0,70 sur le disque**. Elle dépasse le simulateur parfait à 8 candidats (0,67), au prix de 2,5 fois plus de calcul.
+  - Elle n'aide pas sur une longue barrière au milieu de l'écran (0,17 → 0,18) : dans 77 % des échecs, l'agent ne passe jamais de l'autre côté. La policy ne *propose* jamais le contournement, donc choisir parmi ses plans ne suffit pas.
+  - L'expérience 12 ajoute donc des candidats de contournement géométriques (§7.3).
 
 ## 1. Objectif
 
@@ -109,6 +113,8 @@ Le pas de débruitage utilise ε̂ à la place de ε_θ. Le scalaire λ règle l
 | 8 | Même sélection avec le modèle appris, et contrôle sans contrainte | **Déployable et utile** : disque +0,12 [+0,06 ; +0,18], mur +0,10 [+0,04 ; +0,16], soit 62 % du gain oracle (critère ≥ 50 % rempli). Sur 8 pas, le modèle appris égale le simulateur (0,58 contre 0,58). Sur 24 pas, il perd 0,07 : l'erreur s'accumule. **Contrôle :** sans contrainte, la sélection oracle atteint 0,90. À sélection égale, la contrainte coûte donc −0,23 [−0,28 ; −0,18]. |
 | 9 | Un cadre que l'agent ne doit pas quitter (3 tailles) | **0 violation** sur 900 épisodes. La sélection apprise dépasse la projection pour les 3 tailles (+0,10, +0,07, +0,04). La rétention s'effondre quand le cadre se resserre (0,68 → 0,38 → 0,09) : il faudrait pousser le bloc depuis l'extérieur (§7). |
 | 10 | Deux contraintes plus dures : cadre de 220 px, barrière au milieu de l'écran | **Barrière :** la sélection apprise passe de 0,04 à 0,17 (+0,13 [+0,09 ; +0,17]) avec 0 violation, mais les échecs restent bloqués contre la barrière. **Cadre de 220 px :** infaisable (0,01 → 0,02, non significatif) (§7.1). |
+| 11 | Améliorer la sélection : terme dense (distance du bloc à la cible), 16 candidats sur 40 pas | **Recherche plus large :** disque 0,60 → 0,70 (+0,10 [+0,05 ; +0,16]), cadre de 320 px 0,32 → 0,36 (+0,04 [+0,01 ; +0,08]), barrière 0,17 → 0,18 (n.s.). **Terme dense :** aucun effet mesurable (§7.2). |
+| 12 | Candidats de contournement géométriques | Expérience en cours (§7.3). |
 
 ## 5. Résultats essentiels
 
@@ -120,7 +126,8 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 | Guidance seule (λ = 10) | 0,23 | 0,63 | **0,49** | 0,03 | ≈ 8 |
 | Projection de la trajectoire PD | 0,48 | **0,00** | 0,48 | **0,00** | 8,3 |
 | + sélection · modèle appris (déployable) | 0,60 | **0,00** | 0,58 | **0,00** | 37 |
-| + sélection · simulateur (borne supérieure) | **0,67** | **0,00** | **0,64** | **0,00** | 36 |
+| + sélection · simulateur (borne supérieure) | 0,67 | **0,00** | **0,64** | **0,00** | 36 |
+| + sélection · modèle appris, 16 candidats sur 40 pas (exp. 11) | **0,70** | **0,00** | — | — | 85 |
 | *Réussite sans contrainte, sans sélection* | *0,67* | | *0,66* | | |
 | *Réussite sans contrainte, sélection · simulateur* | *0,90* | | — | | |
 
@@ -131,7 +138,7 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 **Lecture.**
 1. **Garantir la contrainte.** Il faut projeter la trajectoire **exécutée**, et non le plan. Une fois les consignes corrigées, toutes les violations restantes venaient du suivi PD.
 2. **La projection perd de la réussite parce qu'elle garde l'intention du plan.** Elle déforme localement un plan de 16 pas. Quand la stratégie choisie passe par la zone, par exemple pour finir la tâche en poussant depuis le disque, le chemin seul ne peut plus rien corriger (expérience 6).
-3. **Juger un plan sur ses conséquences sur 24 pas aide, et c'est déployable.** Le modèle appris sur les démonstrations conserve 62 % du gain du simulateur, avec 0 violation. Ce qu'il perd vient de l'accumulation d'erreur au-delà de 8 pas.
+3. **Juger un plan sur ses conséquences sur 24 pas aide, et c'est déployable.** Le modèle appris sur les démonstrations conserve 62 % du gain du simulateur, avec 0 violation. Ce qu'il perd vient de l'accumulation d'erreur au-delà de 8 pas. Ce retard se rattrape en cherchant plus : avec 16 candidats sur 40 pas, le modèle appris atteint 0,70 et dépasse le simulateur à 8 candidats (expérience 11).
 4. **Ce n'est pas pour autant une solution « à la contrainte ».** La sélection améliore autant la policy sans contrainte (0,67 → 0,90). À méthode égale, le disque coûte toujours environ 25 % de la réussite. Cette part du coût est liée à l'emplacement de la zone, qui sert à finir la tâche, et aucune méthode testée ne la supprime.
 
 **Exemples.** Même condition initiale, une colonne par méthode. Croix rouges : l'agent est dans la zone. Dans les trois cas, la projection reste propre mais échoue, souvent à 99 % de couverture quand la limite de temps tombe, parce que la manœuvre finale passait par le disque. Les deux sélections trouvent une autre manœuvre. La galerie du mur et les animations se trouvent dans `rapport_figures/`.
@@ -151,7 +158,8 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 **Limites.**
 - Une seule tâche, en 2D, avec un contrôleur PD linéaire et connu.
 - Les contraintes ne portent que sur l'agent.
-- La sélection coûte 4,5 fois plus de calcul (37 s par plan sur P100), loin du temps réel. La distiller dans la policy lèverait ce coût.
+- La sélection coûte 4,5 fois plus de calcul (37 s par plan sur P100), et 11 fois plus dans sa version large (85 s), loin du temps réel. La distiller dans la policy lèverait ce coût.
+- La sélection ne choisit que parmi les plans de la policy. Quand la bonne manœuvre n'en fait jamais partie, comme le contournement d'une longue barrière, elle ne peut rien (expérience 11).
 - Le modèle appris du bloc exploite deux propriétés propres à Push-T : l'agent est cinématique et le bloc quasi statique. Son erreur s'accumule au-delà de 8 pas.
 - La limite de 300 pas pèse sur les taux absolus, pas sur les comparaisons.
 
@@ -207,24 +215,66 @@ Graines de confirmation, 3 modèles regroupés (n = 285 pour le disque, 288 pour
 - **Barrière :** la contrainte reste faisable, et la sélection gagne nettement, mais la rétention n'est que de 0,26.
   - Les échecs ne sont pas nuls (couverture médiane 0,28) : l'agent pousse le bloc d'un côté, puis reste coincé contre la barrière.
   - Un contournement prend plus que les 24 pas de l'horizon de sélection. Les candidats qui partent faire le détour n'améliorent pas la couverture dans la fenêtre. Ils sont donc à égalité avec ceux qui poussent contre la barrière, et le premier candidat l'emporte.
-- **Suite (expérience 11) :** on corrige ce critère de sélection de deux façons :
-  - un terme dense, la distance du bloc à la cible en fin de fenêtre ;
-  - un horizon plus long, avec 16 candidats sur 40 pas.
+- **Hypothèse testée ensuite (expérience 11) :** le critère de sélection, ou son horizon, empêche de choisir le détour.
 
 ![Trajectoires : policy seule et sélection apprise](poster/poster_6_trajectories.png)
+
+### 7.2 Expérience 11 : un meilleur critère, une recherche plus large
+
+**But.** Corriger la sélection apprise de deux façons (`job_exp11.sh`, mêmes graines, appariées avec la sélection de référence à 8 candidats sur 24 pas) :
+- **Terme dense** (`--lookahead_dense 0.1`) : le score d'un candidat perd 0,1 par 100 px de distance entre le bloc prédit en fin de fenêtre et la cible. Les égalités de couverture sont alors départagées par le progrès.
+- **Recherche plus large** : 16 candidats, dont chacun est anticipé sur 40 pas au lieu de 24.
+
+| Contrainte | Référence (8 cand. · 24 pas) | + terme dense | 16 cand. · 40 pas | les deux | Δ les deux − référence [IC 95 %] |
+|---|---|---|---|---|---|
+| Disque | 0,60 | 0,62 | 0,69 | **0,70** | **+0,10 [+0,05 ; +0,16]**, p = 3·10⁻⁴ |
+| Cadre 320 px | 0,32 | 0,31 | 0,33 | **0,36** | +0,04 [+0,01 ; +0,08], p = 0,04 |
+| Barrière | 0,17 | 0,16 | 0,18 | 0,18 | +0,00 [−0,03 ; +0,04], n.s. |
+| *Temps par plan (P100)* | *≈ 39 s* | *≈ 39 s* | *≈ 98 s* | *≈ 97 s* | |
+
+*n = 285 à 300 épisodes appariés par case, 0 violation partout.*
+
+**Verdicts.**
+- **H11a, rejetée :** le terme dense ne change rien à budget égal (−0,01 à +0,03, tous n.s.).
+- **H11b, remplie sur le disque seulement :** la recherche plus large gagne +0,10 sur le disque, et dépasse même le simulateur parfait à 8 candidats (0,67). Sur le cadre, le gain est faible (+0,04), il ne survit pas à une correction pour tests multiples. Sur la barrière, il est nul.
+- **H11c, remplie :** rien ne se dégrade.
+
+**Pourquoi rien n'aide sur la barrière.**
+- Les échecs ont la même couverture médiane (0,28) dans les quatre configurations.
+- Dans 77 % des échecs, l'agent ne passe jamais de l'autre côté de la barrière. Pendant les 100 derniers pas, il passe 66 % de son temps collé contre elle, à mi-vitesse.
+- **Conclusion :** le problème n'est ni le critère ni l'horizon. La policy ne *propose* jamais le contournement, et la sélection ne peut choisir que parmi ce qu'on lui propose. Le cadre serré pose le même problème, en pire : la manœuvre qui manque, pousser depuis l'extérieur, y est interdite.
+
+![Recherche plus large](poster/poster_8_search.png)
+
+![Diagnostic de la barrière](poster/poster_9_barrier.png)
+
+### 7.3 Expérience 12 (en cours) : proposer les contournements
+
+**Idée.** Ajouter aux candidats de la policy jusqu'à 8 **routes de repositionnement géométriques** (`detour.py`, `--detour 8`) :
+- l'agent s'écarte de la contrainte et du bloc, puis contourne l'obstacle (par exemple par un bout de la barrière) jusqu'à un point situé tout autour du bloc ;
+- la policy reprend ensuite la main, à l'intérieur de la fenêtre d'anticipation ;
+- le modèle appris juge ces candidats comme les autres, sur le même horizon. En cas d'égalité, c'est un plan de la policy qui est gardé.
+
+La méthode reste déployable : elle n'utilise que la cinématique de l'agent et la géométrie de la contrainte. Sans détour, le code reproduit exactement les résultats précédents (vérifié).
+
+**Hypothèses.**
+- H12a : la barrière progresse nettement (critère : ≥ +0,05).
+- H12b : le disque ne se dégrade pas.
+- H12c : le cadre ne gagne rien, puisque les routes restent dans le cadre et ne peuvent pas créer la poussée depuis l'extérieur qui manque.
 
 ## 8. Reproductibilité
 
 | Fichier | Rôle |
 |---|---|
 | `diffusion_policy/policy/diffusion_unet_lowdim_policy.py` | Guidance, projection finale |
-| `guidance_experiment.py` | Coûts, modèle PD, rollouts, sélection par anticipation (`--lookahead_k`, `--lookahead_plans`, `--lookahead_model`) |
+| `guidance_experiment.py` | Coûts, modèle PD, rollouts, sélection par anticipation (`--lookahead_k`, `--lookahead_plans`, `--lookahead_model`, `--lookahead_dense`, `--detour`) |
+| `detour.py` | Routes de contournement géométriques (expérience 12) |
 | `block_model.py` | Modèle du bloc appris sur les démonstrations |
 | `guidance_stats.py` | Tests appariés (`--pool_models`, `--compare`) |
 | `guidance_figures.py` | Figures des résultats, galeries de trajectoires (rejeu exact), animations |
 | `guidance_geometry.py`, `guidance_confirm_plot.py`, `guidance_schedule.py` | Autres figures |
 | `poster_figures.py` | Visuels du poster (`poster/`, PDF vectoriel + PNG 300 dpi) |
-| `job_*.sh` | Jobs SLURM (cluster `gpu-gw.enst.fr`) ; `job_exp9.sh` pour le cadre |
+| `job_*.sh` | Jobs SLURM (cluster `gpu-gw.enst.fr`) ; `job_exp9.sh` à `job_exp12.sh` pour les expériences 9 à 12 |
 
 Commandes, environnement et détail de chaque expérience : voir `rapport_detaille.md`, §15.
 

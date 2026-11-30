@@ -23,6 +23,7 @@ python guidance_stats.py -r data/guidance_output/confirm --pool_models   # pool 
   (runs named <config>_m<i> are merged across checkpoints; episodes paired by (checkpoint, seed))
 Writes <root>/stats_<group>.md (markdown tables, ready for the report).
 """
+import glob
 import json
 import pathlib
 from collections import defaultdict
@@ -33,7 +34,7 @@ import numpy as np
 DEFAULTS = dict(margin=15.0, final_proj=0, best_of_k=1, pd_aware=False, n_action_steps=8,
                 proj_target='waypoints', guidance_mode='x0', recurrence=1, sample_seed=0,
                 lookahead_k=0, lookahead_plans=0, lookahead_model=None,
-                lookahead_dense=0.0)
+                lookahead_dense=0.0, detour=0)
 CATS = ['SC', 'SV', 'FC', 'FV']
 rng = np.random.default_rng(0)
 
@@ -56,7 +57,9 @@ def starts_inside(p0, zone):
 
 def load_runs(root):
     runs = {}  # name@lambda -> dict(meta, episodes by seed)
-    for d in sorted({f.parent.parent for f in root.rglob('chunk_*/results.json')}):
+    # glob.glob follows symlinked run dirs (comparison folders), Path.rglob does not
+    for d in sorted({pathlib.Path(f).parent.parent
+                     for f in glob.glob(str(root / '**' / 'chunk_*' / 'results.json'), recursive=True)}):
         per_lam, meta = defaultdict(dict), None
         for f in sorted(d.glob('chunk_*/results.json')):
             r = json.load(open(f))

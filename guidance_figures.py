@@ -63,7 +63,10 @@ class Data:
     """Pooled episodes per (constraint, config): dict (model, seed) -> episode."""
 
     def __init__(self, root):
-        self.runs = load_runs(pathlib.Path(root))
+        roots = [root] if isinstance(root, (str, pathlib.Path)) else root  # several roots merge
+        self.runs = {}
+        for r in roots:
+            self.runs.update(load_runs(pathlib.Path(r)))
         self.zone = {}
         for C in ('disk', 'wall'):
             k = [n for n in self.runs if n.startswith(f'{C}_none_m0@')]

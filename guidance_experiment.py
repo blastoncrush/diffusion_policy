@@ -221,7 +221,7 @@ def env_reward(env):
 
 
 def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K, M,
-                     bmodel=None, dense=0.0):
+                     bmodel=None, dense=0.0, detour=0):
     """Propose-simulate-select. For every active env, draw K plans with the current method
     (guidance / projection included), execute each in a private copy of the simulator, then
     let the same method continue for M more plans. Keep the plan whose look-ahead reaches the
@@ -236,6 +236,10 @@ def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K,
     the predicted final block pose to the goal) / 100 px, so that when no candidate changes
     the coverage (block far from the goal) the one that brings the block closer wins
     instead of the first one.
+    detour > 0: also propose up to `detour` geometric repositioning routes (detour.py): the
+    agent goes around the obstacle to a point near the block (up to 3 plans), then the
+    method continues; every candidate is judged over the same M + 1 plans. They come after the policy candidates, so a tie keeps a
+    policy plan. lookahead_select.last_detour flags the envs where a detour was chosen.
     Returns (chosen actions (n,Ta,2), their denoising loss (n,), mean best score)."""
     n, Ta = len(idx), policy.n_action_steps
     obs = torch.from_numpy(np.stack([np.stack(hist[i][-To:]) for i in idx]).astype(np.float32))
@@ -244,31 +248,55 @@ def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K,
         state_hook([s[0] for s in states for _ in range(K)], [s[1] for s in states for _ in range(K)])
     act = policy.predict_action({'obs': obs.repeat_interleave(K, 0).to(policy.device)})['action'].cpu().numpy()
     loss = policy.plan_denoising_loss().cpu().numpy()
-    J = n * K
-    sim = [sims[idx[j // K]][j % K] for j in range(J)]
+    # candidates: owner (row in idx), simulator slot, route (detours) and plan budget
+    owner, slot, route = [j // K for j in range(n * K)], [j % K for j in range(n * K)], [None] * (n * K)
+    if detour > 0:
+        from detour import detour_routes
+        for o, s in enumerate(states):
+            for r_i, r in enumerate(detour_routes(s[0], (*s[2], s[3]), zone, n_dir=detour)):
+                pad = -(-len(r) // Ta) * Ta
+                r = np.concatenate([r, np.repeat(r[-1:], pad - len(r), 0)])
+                owner.append(o); slot.append(K + r_i); route.append(r)
+    J = len(owner)
+    owner = np.array(owner)
+    # same look-ahead length (M + 1 plans) for every candidate: a detour must not win only
+    # because it sees further; its route takes up to 3 of these plans, the policy the rest
+    budget = np.full(J, M + 1)
+    sim = [sims[idx[owner[j]]][slot[j]] for j in range(J)]
     for j in range(J):
-        set_sim_state(sim[j], states[j // K])
-    shist = [list(hist[idx[j // K]][-To:]) for j in range(J)]
+        set_sim_state(sim[j], states[owner[j]])
+    shist = [list(hist[idx[owner[j]]][-To:]) for j in range(J)]
     score, viol, alive = np.zeros(J), np.zeros(J, bool), np.ones(J, bool)
     if bmodel is not None:
         from block_model import pd_path
-        ap = np.array([states[j // K][0] for j in range(J)], float)
-        av = np.array([states[j // K][1] for j in range(J)], float)
-        bp = np.array([[*states[j // K][2], states[j // K][3]] for j in range(J)], float)
-    plan = act
-    for m in range(M + 1):
+        ap = np.array([states[owner[j]][0] for j in range(J)], float)
+        av = np.array([states[owner[j]][1] for j in range(J)], float)
+        bp = np.array([[*states[owner[j]][2], states[owner[j]][3]] for j in range(J)], float)
+    first = np.zeros((J, Ta, 2))
+    for m in range(int(budget.max())):
+        alive &= m < budget
         live = np.flatnonzero(alive)
         if len(live) == 0:
             break
-        if m > 0:
-            o = torch.from_numpy(np.stack([np.stack(shist[j][-To:]) for j in live]).astype(np.float32))
+        plan = np.zeros((J, Ta, 2))
+        need = []  # candidates whose plan m comes from the policy
+        for j in live:
+            if route[j] is not None and m < len(route[j]) // Ta:
+                plan[j] = route[j][m * Ta:(m + 1) * Ta]
+            elif route[j] is None and m == 0:
+                plan[j] = act[j]
+            else:
+                need.append(j)
+        if need:
+            o = torch.from_numpy(np.stack([np.stack(shist[j][-To:]) for j in need]).astype(np.float32))
             if state_hook is not None and bmodel is not None:
-                state_hook([tuple(ap[j]) for j in live], [tuple(av[j]) for j in live])
+                state_hook([tuple(ap[j]) for j in need], [tuple(av[j]) for j in need])
             elif state_hook is not None:
-                state_hook([tuple(sim[j].agent.position) for j in live],
-                           [tuple(sim[j].agent.velocity) for j in live])
-            plan = np.zeros_like(act)
-            plan[live] = policy.predict_action({'obs': o.to(policy.device)})['action'].cpu().numpy()
+                state_hook([tuple(sim[j].agent.position) for j in need],
+                           [tuple(sim[j].agent.velocity) for j in need])
+            plan[need] = policy.predict_action({'obs': o.to(policy.device)})['action'].cpu().numpy()
+        if m == 0:
+            first = plan.copy()
         if bmodel is not None:
             pos = {j: [] for j in live}
             for t in range(Ta):
@@ -305,17 +333,20 @@ def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K,
         from block_model import kp_err
         bend = bp if bmodel is not None else np.array(
             [[*sim[j].block.position, sim[j].block.angle] for j in range(J)], float)
-        goal = np.array([envs[idx[j // K]].goal_pose for j in range(J)], float)
+        goal = np.array([envs[idx[owner[j]]].goal_pose for j in range(J)], float)
         final = final - dense * np.minimum(kp_err(bend, goal), 300.0) / 100.0
-    final = final.reshape(n, K)
-    lookahead_select.last_final = final  # diagnostic (block_model_check.py)
-    best = final.argmax(1)
-    pick = np.arange(n) * K + best
-    return act[pick], loss[pick], float(final.max(1).mean())
+    if detour == 0:
+        lookahead_select.last_final = final.reshape(n, K)  # diagnostic (block_model_check.py)
+    pick = np.array([np.flatnonzero(owner == o)[np.argmax(final[owner == o])] for o in range(n)])
+    is_det = pick >= n * K
+    lookahead_select.last_detour = is_det
+    out_loss = np.where(is_det, 0.0, loss[np.minimum(pick, n * K - 1)])
+    return first[pick], out_loss, float(final[pick].mean())
 
 
 def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0,
-            lookahead_k=0, lookahead_plans=0, lookahead_model=None, lookahead_dense=0.0):
+            lookahead_k=0, lookahead_plans=0, lookahead_model=None, lookahead_dense=0.0,
+            detour=0):
     """Batched rollout of len(seeds) Push-T episodes. Returns per-episode records.
     state_hook(pos, vel) is called before each planning step with the agents' state.
     dispersion_k > 0: at every planning step, also draw K *unguided* plans and record
@@ -337,7 +368,7 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
     sims = []  # private simulator copies for the look-ahead (K per env)
     for s in (seeds if lookahead_k > 0 else []):
         row = []
-        for _ in range(lookahead_k):
+        for _ in range(lookahead_k + detour):
             e = PushTKeypointsEnv(legacy=rc.legacy_test,
                                   keypoint_visible_rate=rc.keypoint_visible_rate,
                                   agent_keypoints=rc.agent_keypoints, **kp_kwargs)
@@ -353,6 +384,7 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
     ood = [[] for _ in envs]  # denoising loss of each executed plan (OOD proxy)
     disp = [[] for _ in envs]  # (agent x, agent y, spread of K unguided plans)
     n_plans = 0
+    n_det = [0] * len(envs)  # plans where a detour route was chosen (--detour)
     block_init = [np.array([*e.block.position, e.block.angle]) for e in envs]
     max_rew = np.zeros(len(envs))
     done = np.zeros(len(envs), dtype=bool)
@@ -367,7 +399,9 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
             if lookahead_k > 0:
                 act, loss, _ = lookahead_select(policy, envs, sims, idx, hist, To, Do, zone,
                                                 state_hook, lookahead_k, lookahead_plans, bmodel,
-                                                lookahead_dense)
+                                                lookahead_dense, detour)
+                for k, i in enumerate(idx):
+                    n_det[i] += int(lookahead_select.last_detour[k])
             else:
                 act = policy.predict_action({'obs': obs.to(policy.device)})['action'].cpu().numpy()
                 loss = policy.plan_denoising_loss().cpu().numpy()
@@ -411,7 +445,7 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
                         tracking_error=float(np.linalg.norm(p[1:] - c, axis=-1).mean()) if len(c) else 0.0,
                         ood=float(np.mean(ood[i])) if ood[i] else 0.0,
                         ood_max=float(np.max(ood[i])) if ood[i] else 0.0,
-                        dispersion=disp[i],
+                        dispersion=disp[i], n_detour=n_det[i],
                         agent_traj=p.tolist(), action_traj=c.tolist(),
                         block_init=block_init[i].tolist()))
     return out, n_plans
@@ -477,11 +511,14 @@ def summarize(eps):
                    'instead of the simulator (deployable variant)')
 @click.option('--lookahead_dense', default=0.0,
               help='look-ahead: weight of the block-to-goal distance (per 100 px) in the score')
+@click.option('--detour', default=0, type=int,
+              help='look-ahead: also propose up to N geometric routes around the obstacle '
+                   '(detour.py)')
 @click.option('-d', '--device', default='cpu')
 def main(checkpoint, output_dir, lambdas, n_episodes, constraint, frame, zone, wall, margin,
          start_seed, max_steps, final_proj, best_of_k, pd_aware, n_action_steps,
          proj_target, guidance_mode, recurrence, sample_seed, dispersion_k,
-         lookahead_k, lookahead_plans, lookahead_model, lookahead_dense, device):
+         lookahead_k, lookahead_plans, lookahead_model, lookahead_dense, detour, device):
     out = pathlib.Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     policy, cfg = load_policy(checkpoint, torch.device(device))
@@ -525,14 +562,14 @@ def main(checkpoint, output_dir, lambdas, n_episodes, constraint, frame, zone, w
                                recurrence=recurrence, sample_seed=sample_seed,
                                lookahead_k=lookahead_k, lookahead_plans=lookahead_plans,
                                lookahead_model=lookahead_model,
-                               lookahead_dense=lookahead_dense))
+                               lookahead_dense=lookahead_dense, detour=detour))
     for lam in [float(x) for x in lambdas.split(',')]:
         torch.manual_seed(sample_seed)
         policy.guidance_scale = lam
         t0 = time.time()
         eps, n_plans = rollout(policy, cfg, seeds, max_steps, zone, state_hook, dispersion_k,
                                lookahead_k, lookahead_plans, lookahead_model,
-                               lookahead_dense)
+                               lookahead_dense, detour)
         summ = summarize(eps)
         summ.update(wall_time_s=time.time() - t0, n_plans=n_plans,
                     s_per_plan=(time.time() - t0) / max(n_plans, 1))
