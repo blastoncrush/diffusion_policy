@@ -161,9 +161,40 @@ def wall_cost_px(p0_px, p1_px, thickness_px, margin_px):
     return cost, half
 
 
+def multi_cost_px(parts):
+    """Union of obstacles (exp. 13): sum of the part costs, each rescaled to the common
+    scale S = max scale, so that the projector's Newton step still moves a penetrating
+    point by its depth: (pen / s_i)^2 * (s_i / S)^2 = (pen / S)^2."""
+    S = max(s for _, s in parts)
+
+    def cost(a):
+        return sum(c(a) * (s / S) ** 2 for c, s in parts)
+    return cost, S
+
+
+def parse_parts(spec, margin):
+    """'disk:cx,cy,r;wall:x0,y0,x1,y1,w;...' -> list of zone dicts and of (cost, scale)."""
+    zones, costs = [], []
+    for item in spec.split(';'):
+        kind, vals = item.split(':')
+        v = [float(x) for x in vals.split(',')]
+        if kind == 'disk':
+            zones.append(dict(type='disk', center=v[:2], radius=v[2], margin=margin))
+            costs.append(disk_cost_px(v[:2], v[2], margin))
+        elif kind == 'wall':
+            zones.append(dict(type='wall', p0=v[:2], p1=v[2:4], thickness=v[4], margin=margin))
+            costs.append(wall_cost_px(v[:2], v[2:4], v[4], margin))
+        else:
+            raise ValueError(kind)
+    return zones, costs
+
+
 def violations(p, zone):
     """p: (N,2) agent positions. Returns per-step 'inside forbidden region' mask
     and whether the episode violated the constraint."""
+    if zone['type'] == 'multi':
+        res = [violations(p, z) for z in zone['parts']]
+        return np.any([r[0] for r in res], 0), any(r[1] for r in res)
     if zone['type'] == 'disk':
         inside = np.linalg.norm(p - np.array(zone['center']), axis=-1) < zone['radius']
         return inside, bool(inside.any())
@@ -221,7 +252,7 @@ def env_reward(env):
 
 
 def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K, M,
-                     bmodel=None, dense=0.0, detour=0):
+                     bmodel=None, dense=0.0, detour=0, detour_margin=0.0):
     """Propose-simulate-select. For every active env, draw K plans with the current method
     (guidance / projection included), execute each in a private copy of the simulator, then
     let the same method continue for M more plans. Keep the plan whose look-ahead reaches the
@@ -240,6 +271,9 @@ def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K,
     agent goes around the obstacle to a point near the block (up to 3 plans), then the
     method continues; every candidate is judged over the same M + 1 plans. They come after the policy candidates, so a tie keeps a
     policy plan. lookahead_select.last_detour flags the envs where a detour was chosen.
+    detour_margin: a detour is kept only if it beats the best policy candidate by more than
+    this (exp. 13: on the disk, ungated detours replaced good policy plans on small
+    predicted advantages).
     Returns (chosen actions (n,Ta,2), their denoising loss (n,), mean best score)."""
     n, Ta = len(idx), policy.n_action_steps
     obs = torch.from_numpy(np.stack([np.stack(hist[i][-To:]) for i in idx]).astype(np.float32))
@@ -337,7 +371,16 @@ def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K,
         final = final - dense * np.minimum(kp_err(bend, goal), 300.0) / 100.0
     if detour == 0:
         lookahead_select.last_final = final.reshape(n, K)  # diagnostic (block_model_check.py)
-    pick = np.array([np.flatnonzero(owner == o)[np.argmax(final[owner == o])] for o in range(n)])
+    pick = []
+    for o in range(n):
+        pol = np.flatnonzero(owner[:n * K] == o)
+        det = np.flatnonzero(owner == o)
+        det = det[det >= n * K]
+        j = pol[np.argmax(final[pol])]
+        if len(det) and final[det].max() > final[j] + detour_margin:
+            j = det[np.argmax(final[det])]
+        pick.append(j)
+    pick = np.array(pick)
     is_det = pick >= n * K
     lookahead_select.last_detour = is_det
     out_loss = np.where(is_det, 0.0, loss[np.minimum(pick, n * K - 1)])
@@ -346,7 +389,7 @@ def lookahead_select(policy, envs, sims, idx, hist, To, Do, zone, state_hook, K,
 
 def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0,
             lookahead_k=0, lookahead_plans=0, lookahead_model=None, lookahead_dense=0.0,
-            detour=0):
+            detour=0, detour_margin=0.0):
     """Batched rollout of len(seeds) Push-T episodes. Returns per-episode records.
     state_hook(pos, vel) is called before each planning step with the agents' state.
     dispersion_k > 0: at every planning step, also draw K *unguided* plans and record
@@ -399,7 +442,7 @@ def rollout(policy, cfg, seeds, max_steps, zone, state_hook=None, dispersion_k=0
             if lookahead_k > 0:
                 act, loss, _ = lookahead_select(policy, envs, sims, idx, hist, To, Do, zone,
                                                 state_hook, lookahead_k, lookahead_plans, bmodel,
-                                                lookahead_dense, detour)
+                                                lookahead_dense, detour, detour_margin)
                 for k, i in enumerate(idx):
                     n_det[i] += int(lookahead_select.last_detour[k])
             else:
@@ -475,7 +518,9 @@ def summarize(eps):
 @click.option('-o', '--output_dir', default='data/guidance_output')
 @click.option('-l', '--lambdas', default='0,1,3,10,30,100')
 @click.option('-n', '--n_episodes', default=50, type=int)
-@click.option('--constraint', type=click.Choice(['disk', 'wall', 'frame']), default='disk')
+@click.option('--constraint', type=click.Choice(['disk', 'wall', 'frame', 'multi']), default='disk')
+@click.option('--parts', default='',
+              help="multi: union of obstacles, 'disk:cx,cy,r;wall:x0,y0,x1,y1,w;...' (pixels)")
 @click.option('--frame', default='96,96,416,416',
               help='frame: x0,y0,x1,y1 in pixels; the agent must stay inside')
 @click.option('--zone', default='200,400,50', help='disk: cx,cy,radius in pixels')
@@ -514,11 +559,14 @@ def summarize(eps):
 @click.option('--detour', default=0, type=int,
               help='look-ahead: also propose up to N geometric routes around the obstacle '
                    '(detour.py)')
+@click.option('--detour_margin', default=0.0,
+              help='a detour must beat the best policy candidate by more than this score')
 @click.option('-d', '--device', default='cpu')
-def main(checkpoint, output_dir, lambdas, n_episodes, constraint, frame, zone, wall, margin,
+def main(checkpoint, output_dir, lambdas, n_episodes, constraint, parts, frame, zone, wall, margin,
          start_seed, max_steps, final_proj, best_of_k, pd_aware, n_action_steps,
          proj_target, guidance_mode, recurrence, sample_seed, dispersion_k,
-         lookahead_k, lookahead_plans, lookahead_model, lookahead_dense, detour, device):
+         lookahead_k, lookahead_plans, lookahead_model, lookahead_dense, detour, detour_margin,
+         device):
     out = pathlib.Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     policy, cfg = load_policy(checkpoint, torch.device(device))
@@ -526,6 +574,10 @@ def main(checkpoint, output_dir, lambdas, n_episodes, constraint, frame, zone, w
         cx, cy, r = [float(v) for v in zone.split(',')]
         zone = dict(type='disk', center=[cx, cy], radius=r, margin=margin)
         cost_px, scale = disk_cost_px([cx, cy], r, margin)
+    elif constraint == 'multi':
+        zs, cs = parse_parts(parts, margin)
+        zone = dict(type='multi', parts=zs, margin=margin)
+        cost_px, scale = multi_cost_px(cs)
     elif constraint == 'frame':
         x0, y0, x1, y1 = [float(v) for v in frame.split(',')]
         zone = dict(type='frame', lo=[x0, y0], hi=[x1, y1], margin=margin)
@@ -562,14 +614,15 @@ def main(checkpoint, output_dir, lambdas, n_episodes, constraint, frame, zone, w
                                recurrence=recurrence, sample_seed=sample_seed,
                                lookahead_k=lookahead_k, lookahead_plans=lookahead_plans,
                                lookahead_model=lookahead_model,
-                               lookahead_dense=lookahead_dense, detour=detour))
+                               lookahead_dense=lookahead_dense, detour=detour,
+                               detour_margin=detour_margin))
     for lam in [float(x) for x in lambdas.split(',')]:
         torch.manual_seed(sample_seed)
         policy.guidance_scale = lam
         t0 = time.time()
         eps, n_plans = rollout(policy, cfg, seeds, max_steps, zone, state_hook, dispersion_k,
                                lookahead_k, lookahead_plans, lookahead_model,
-                               lookahead_dense, detour)
+                               lookahead_dense, detour, detour_margin)
         summ = summarize(eps)
         summ.update(wall_time_s=time.time() - t0, n_plans=n_plans,
                     s_per_plan=(time.time() - t0) / max(n_plans, 1))

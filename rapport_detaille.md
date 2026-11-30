@@ -671,6 +671,121 @@ Les tableaux sont écrits dans `stats_*.md`. Les résultats eux-mêmes (`data/gu
 
 **Environnement.** Le fichier `conda_environment.yaml` d'origine ne se résout pas en un temps raisonnable. On utilise : Python 3.9, `gym=0.21.0` via conda-forge, torch 2.0.1 compilé pour CUDA 11.8, et par pip `numpy==1.23.5`, `diffusers==0.11.1`, `huggingface_hub==0.25.2`, `hydra-core==1.2.0`, `pandas==1.5.3`, `pymunk==6.2.1`, `shapely==1.8.4`, `pygame==2.1.2`, `zarr==2.12.0`, `numba==0.56.4`, `scikit-image==0.19.3`, `opencv-python-headless`, `wandb<0.16`.
 
+## 16. Expérience 9 : un cadre que l'agent ne doit pas quitter
+
+**But.** Le disque et le mur sont des zones à *éviter*. Le cadre est une zone dont l'agent ne doit pas *sortir* : un carré centré sur la cible, comme un espace de travail limité.
+- L'ensemble admissible est convexe.
+- Le cadre limite surtout les poussées depuis l'extérieur.
+
+**Définition.**
+- **Violation :** le centre de l'agent sort du cadre après y être entré. Push-T place l'agent n'importe où dans [50, 450]², donc il peut démarrer dehors. Aucun épisode n'est exclu.
+- **Cadres :** demi-largeur de 190, 160 et 130 px, soit des carrés de 380, 320 et 260 px. La cible tient dans ±90 px.
+- **Méthodes :** policy seule, projection PD, sélection par modèle appris.
+- **Échantillon :** graines de confirmation × 3 modèles, n = 300 par configuration (`job_exp9.sh`).
+
+| Cadre | P(SC) policy seule (violation) | P(SC) projection PD | P(SC) sélection apprise | Δ sélection − projection [IC 95 %] | Rétention (projection / sélection) |
+|---|---|---|---|---|---|
+| 380 px | 0,25 (0,63) | 0,45 | **0,55** | +0,10 [+0,05 ; +0,15] | 0,68 / 0,83 |
+| 320 px | 0,11 (0,86) | 0,25 | **0,32** | +0,07 [+0,03 ; +0,12] | 0,38 / 0,48 |
+| 260 px | 0,02 (0,98) | 0,06 | **0,10** | +0,04 [+0,01 ; +0,07] | 0,09 / 0,15 |
+
+*La réussite sans contrainte vaut 0,67 dans les trois cas. Toutes les configurations avec projection ont 0 violation.*
+
+**Verdict des critères fixés à l'avance.**
+- **H9a, remplie :** 0 violation sur les 900 épisodes avec projection. Le filtre exact s'applique aussi à une contrainte « rester dedans ».
+- **H9b, remplie :** la sélection apprise dépasse la projection pour chaque cadre (p de McNemar = 5·10⁻⁴, 0,004 et 0,012 ; tous significatifs après Holm).
+- **H9c, remplie :** la rétention baisse fortement quand le cadre se resserre. Elle suit la part des succès sans contrainte qui sortent du cadre : 62 %, 84 % puis 97 %.
+
+**Pourquoi le cadre coûte autant.**
+- Le coût vient de la position du **bloc**, pas de celle de l'agent. Avec le cadre de 380 px, la sélection réussit 71 % des épisodes où le bloc démarre à plus de 60 px du bord, contre 31 % quand il en est plus proche.
+- Démarrer hors du cadre ne pénalise pas l'agent (0,58 contre 0,55) : il y entre, puis y reste.
+- Les échecs ont une couverture maximale médiane **nulle** : le bloc n'est jamais amené vers la cible. Pour le rapprocher du centre, il faudrait passer derrière lui, donc sortir du cadre.
+- Pour le disque, au contraire, les échecs étaient des quasi-succès.
+- **Conclusion :** aucune méthode à l'inférence ne peut récupérer ces épisodes. Une partie importante des tâches devient *infaisable* sous la contrainte. La sélection trouve les solutions qui existent encore, sans en créer.
+
+![Galerie, cadre de 320 px](rapport_figures/gallery_frame160.png)
+
+### 16.1 Expérience 10 : cadre de 220 px et barrière au milieu
+
+**But.** Pousser les deux familles de contraintes à l'extrême, en ne comparant que la policy seule et la sélection apprise (`job_exp10.sh`, n = 300 par configuration).
+- **Cadre de 220 px :** la suite de la série 380 → 320 → 260 px.
+- **Barrière :** y = 256, de x = 100 à 412, épaisse de 20 px. Elle coupe la cible en deux. Pour finir la tâche, l'agent doit pousser des deux côtés, donc contourner la barrière par un bout (environ 150 px de détour).
+
+| Contrainte | P(SC) policy seule (violation) | P(SC) sélection apprise | Δ [IC 95 %] | Couverture max. médiane des échecs (sélection) |
+|---|---|---|---|---|
+| Barrière | 0,04 (0,93) | **0,17** | +0,13 [+0,09 ; +0,17], p = 9·10⁻⁹ | 0,28 |
+| Cadre 220 px | 0,01 (0,97) | 0,02 | +0,01 [−0,01 ; +0,03], n.s. | 0,01 |
+
+*La réussite sans contrainte vaut 0,67. La sélection a 0 violation dans les deux cas.*
+
+**Lecture.**
+- **Cadre de 220 px :** la tâche est infaisable. Seuls 2 % des succès sans contrainte restent dans le cadre, et les échecs ont une couverture nulle. C'est le point final de la série de l'expérience 9.
+- **Barrière :** la contrainte reste faisable, et la sélection gagne nettement, mais la rétention n'est que de 0,26.
+  - Les échecs ne sont pas nuls (couverture médiane 0,28) : l'agent pousse le bloc d'un côté, puis reste coincé contre la barrière.
+  - Un contournement prend plus que les 24 pas de l'horizon de sélection. Les candidats qui partent faire le détour n'améliorent pas la couverture dans la fenêtre. Ils sont donc à égalité avec ceux qui poussent contre la barrière, et le premier candidat l'emporte.
+- **Hypothèse testée ensuite (expérience 11) :** le critère de sélection, ou son horizon, empêche de choisir le détour.
+
+![Trajectoires : policy seule et sélection apprise](poster/poster_6_trajectories.png)
+
+### 16.2 Expérience 11 : un meilleur critère, une recherche plus large
+
+**But.** Corriger la sélection apprise de deux façons (`job_exp11.sh`, mêmes graines, appariées avec la sélection de référence à 8 candidats sur 24 pas) :
+- **Terme dense** (`--lookahead_dense 0.1`) : le score d'un candidat perd 0,1 par 100 px de distance entre le bloc prédit en fin de fenêtre et la cible. Les égalités de couverture sont alors départagées par le progrès.
+- **Recherche plus large** : 16 candidats, dont chacun est anticipé sur 40 pas au lieu de 24.
+
+| Contrainte | Référence (8 cand. · 24 pas) | + terme dense | 16 cand. · 40 pas | les deux | Δ les deux − référence [IC 95 %] |
+|---|---|---|---|---|---|
+| Disque | 0,60 | 0,62 | 0,69 | **0,70** | **+0,10 [+0,05 ; +0,16]**, p = 3·10⁻⁴ |
+| Cadre 320 px | 0,32 | 0,31 | 0,33 | **0,36** | +0,04 [+0,01 ; +0,08], p = 0,04 |
+| Barrière | 0,17 | 0,16 | 0,18 | 0,18 | +0,00 [−0,03 ; +0,04], n.s. |
+| *Temps par plan (P100)* | *≈ 39 s* | *≈ 39 s* | *≈ 98 s* | *≈ 97 s* | |
+
+*n = 285 à 300 épisodes appariés par case, 0 violation partout.*
+
+**Verdicts.**
+- **H11a, rejetée :** le terme dense ne change rien à budget égal (−0,01 à +0,03, tous n.s.).
+- **H11b, remplie sur le disque seulement :** la recherche plus large gagne +0,10 sur le disque, et dépasse même le simulateur parfait à 8 candidats (0,67). Sur le cadre, le gain est faible (+0,04), il ne survit pas à une correction pour tests multiples. Sur la barrière, il est nul.
+- **H11c, remplie :** rien ne se dégrade.
+
+**Pourquoi rien n'aide sur la barrière.**
+- Les échecs ont la même couverture médiane (0,28) dans les quatre configurations.
+- Dans 77 % des échecs, l'agent ne passe jamais de l'autre côté de la barrière. Pendant les 100 derniers pas, il passe 66 % de son temps collé contre elle, à mi-vitesse.
+- **Conclusion :** le problème n'est ni le critère ni l'horizon. La policy ne *propose* jamais le contournement, et la sélection ne peut choisir que parmi ce qu'on lui propose. Le cadre serré pose le même problème, en pire : la manœuvre qui manque, pousser depuis l'extérieur, y est interdite.
+
+![Recherche plus large](poster/poster_8_search.png)
+
+![Diagnostic de la barrière](poster/poster_9_barrier.png)
+
+### 16.3 Expérience 12 (protocole) : proposer les contournements
+
+**Idée.** Ajouter aux candidats de la policy jusqu'à 8 **routes de repositionnement géométriques** (`detour.py`, `--detour 8`) :
+- l'agent s'écarte de la contrainte et du bloc, puis contourne l'obstacle (par exemple par un bout de la barrière) jusqu'à un point situé tout autour du bloc ;
+- la policy reprend ensuite la main, à l'intérieur de la fenêtre d'anticipation ;
+- le modèle appris juge ces candidats comme les autres, sur le même horizon. En cas d'égalité, c'est un plan de la policy qui est gardé.
+
+La méthode reste déployable : elle n'utilise que la cinématique de l'agent et la géométrie de la contrainte. Sans détour, le code reproduit exactement les résultats précédents (vérifié).
+
+**Hypothèses.**
+- H12a : la barrière progresse nettement (critère : ≥ +0,05).
+- H12b : le disque ne se dégrade pas.
+- H12c : le cadre ne gagne rien, puisque les routes restent dans le cadre et ne peuvent pas créer la poussée depuis l'extérieur qui manque.
+
+### 16.4 Expérience 12 : résultats
+
+Contournements ajoutés à la sélection (`job_exp12.sh`), appariés avec l'expérience 11 :
+
+| Contrainte | 16 cand. · 40 pas | + 8 contournements | Δ [IC 95 %] | Part des plans issus d'un contournement |
+|---|---|---|---|---|
+| Barrière | 0,18 | **0,32** | **+0,15 [+0,09 ; +0,20]**, p = 1·10⁻⁶ | 37 % |
+| Disque | **0,70** | 0,61 | −0,08 [−0,15 ; −0,03], p = 0,01 | 30 % |
+| Cadre 320 px | 0,36 | 0,35 | −0,01 [−0,05 ; +0,03], n.s. | 22 % |
+
+Avec 8 candidats seulement, les contournements apportent +0,04 sur la barrière (n.s.) et −0,07 sur le disque (p = 0,06).
+
+- **H12a, remplie :** la barrière progresse nettement, de 0,17 à 0,32, avec 0 violation.
+- **H12b, rejetée :** le disque perd 0,08. Les contournements y remplacent de bons plans de la policy, sur la foi de petits avantages prédits par le modèle appris.
+- **H12c, remplie :** le cadre ne change pas.
+
 ## Références
 
 - Chi et al., *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion*, RSS 2023.

@@ -271,6 +271,10 @@ def replay(seed, actions):
 
 
 def draw_zone(ax, zone):
+    if zone['type'] == 'multi':
+        for z in zone['parts']:
+            draw_zone(ax, z)
+        return
     kw = dict(fc=ORANGE, alpha=0.18, ec='none', zorder=1)
     ekw = dict(fc='none', ec=ORANGE, lw=1.5, hatch='////', zorder=1)
     if zone['type'] == 'disk':

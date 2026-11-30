@@ -32,6 +32,8 @@ def _clear(a, b, zone, c, block=None):
         return False
     if block is not None and (np.linalg.norm(q - block, axis=1) < BLOCK_R).any():
         return False
+    if zone['type'] == 'multi':
+        return all(_clear(a, b, z, c) for z in zone['parts'])
     t = zone['type']
     if t == 'disk':
         return bool((np.linalg.norm(q - np.array(zone['center']), axis=1) >= zone['radius'] + c).all())
@@ -47,6 +49,8 @@ def _clear(a, b, zone, c, block=None):
 def _vias(zone, c):
     """Intermediate points that go around the obstacle."""
     t = zone['type']
+    if t == 'multi':
+        return [v for z in zone['parts'] for v in _vias(z, c)]
     if t == 'disk':
         o, r = np.array(zone['center'], float), zone['radius'] + c + 5
         return [o + r * np.array([np.cos(a), np.sin(a)]) for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
@@ -62,6 +66,11 @@ def _escape(p, zone, c):
     """Nearest point at clearance c + 2 from the forbidden region (p itself if already clear).
     Agents pressed against the constraint (the typical failure) start inside the band."""
     t = zone['type']
+    if t == 'multi':  # push out of every part (twice: escaping one may enter another band)
+        for _ in range(2):
+            for z in zone['parts']:
+                p = _escape(p, z, c)
+        return p
     if t == 'disk':
         o = np.array(zone['center'], float); d = np.linalg.norm(p - o)
         R = zone['radius'] + c + 2
@@ -75,31 +84,46 @@ def _escape(p, zone, c):
     return p if dist >= R else q + (p - q) / max(dist, 1e-6) * R
 
 
-def _path(p, t, zone, c, ctr):
-    """Shortest clear polyline p -> t with at most two via points (around the obstacle and
-    around the block), or None."""
-    ok = lambda a, b: _clear(a, b, zone, c, ctr)
-    if ok(p, t):
-        return [p, t]
+def _graph(zone, c, ctr):
+    """Visibility graph between the via points (around every obstacle part and the block):
+    list of points and their pairwise clear-segment lengths (inf if blocked)."""
     V = [v for v in _vias(zone, c) + [ctr + (BLOCK_R + 15) * np.array([np.cos(a), np.sin(a)])
                                       for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
          if _clear(v, v, zone, c, ctr)]
-    best, bl = None, np.inf
-    for v in V:
-        if ok(p, v) and ok(v, t):
-            L = np.linalg.norm(v - p) + np.linalg.norm(t - v)
-            if L < bl:
-                best, bl = [p, v, t], L
-    if best is None:
-        for v in V:
-            if not ok(p, v):
-                continue
-            for w in V:
-                if ok(v, w) and ok(w, t):
-                    L = np.linalg.norm(v - p) + np.linalg.norm(w - v) + np.linalg.norm(t - w)
-                    if L < bl:
-                        best, bl = [p, v, w, t], L
-    return best
+    W = np.full((len(V), len(V)), np.inf)
+    for i in range(len(V)):
+        for j in range(i + 1, len(V)):
+            if _clear(V[i], V[j], zone, c, ctr):
+                W[i, j] = W[j, i] = np.linalg.norm(V[i] - V[j])
+    return V, W
+
+
+def _path(p, t, zone, c, ctr, graph):
+    """Shortest clear polyline p -> t through the visibility graph (Dijkstra), or None."""
+    if _clear(p, t, zone, c, ctr):
+        return [p, t]
+    V, W = graph
+    n = len(V)
+    if n == 0:
+        return None
+    ds = np.array([np.linalg.norm(v - p) if _clear(p, v, zone, c, ctr) else np.inf for v in V])
+    dt = np.array([np.linalg.norm(t - v) if _clear(v, t, zone, c, ctr) else np.inf for v in V])
+    dist, prev, done = ds.copy(), np.full(n, -1), np.zeros(n, bool)
+    for _ in range(n):
+        i = int(np.argmin(np.where(done, np.inf, dist)))
+        if not np.isfinite(dist[i]):
+            break
+        done[i] = True
+        alt = dist[i] + W[i]
+        better = (alt < dist) & ~done
+        dist[better], prev[better] = alt[better], i
+    end = int(np.argmin(dist + dt))
+    if not np.isfinite(dist[end] + dt[end]):
+        return None
+    chain = [end]
+    while prev[chain[-1]] >= 0:
+        chain.append(prev[chain[-1]])
+    return [p] + [V[i] for i in reversed(chain)] + [t]
 
 
 def _resample(poly, speed):
@@ -132,10 +156,10 @@ def detour_routes(p, bpose, zone, n_dir=8, radius=BLOCK_R + 5, speed=20.0, max_s
         if not _clear(start[-1], q, zone, c):
             return []
         start.append(q)
-    routes = []
+    routes, graph = [], _graph(zone, c, ctr)
     for a in np.linspace(0, 2 * np.pi, n_dir, endpoint=False) + bpose[2]:
         t = ctr + radius * np.array([np.cos(a), np.sin(a)])
-        poly = _path(start[-1], t, zone, c, ctr)
+        poly = _path(start[-1], t, zone, c, ctr, graph)
         if poly is not None:
             poly = start[:-1] + poly
         if poly is None:

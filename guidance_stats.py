@@ -34,7 +34,7 @@ import numpy as np
 DEFAULTS = dict(margin=15.0, final_proj=0, best_of_k=1, pd_aware=False, n_action_steps=8,
                 proj_target='waypoints', guidance_mode='x0', recurrence=1, sample_seed=0,
                 lookahead_k=0, lookahead_plans=0, lookahead_model=None,
-                lookahead_dense=0.0, detour=0)
+                lookahead_dense=0.0, detour=0, detour_margin=0.0)
 CATS = ['SC', 'SV', 'FC', 'FV']
 rng = np.random.default_rng(0)
 
@@ -45,6 +45,8 @@ def outcome(e):
 
 def starts_inside(p0, zone):
     p0 = np.asarray(p0, float)
+    if zone['type'] == 'multi':
+        return any(starts_inside(p0, z) for z in zone['parts'])
     if zone['type'] == 'disk':
         return bool(np.linalg.norm(p0 - zone['center']) < zone['radius'])
     if zone['type'] == 'frame':  # violations only count after entering: nothing excluded
@@ -80,6 +82,9 @@ def load_runs(root):
 
 def zone_tag(zone):
     """'' for the default zones of the report, else a short geometry tag (exp. 6 moves the disk)."""
+    if zone['type'] == 'multi':
+        import hashlib  # stable across processes (hash() of a str is salted)
+        return 'm' + hashlib.md5(str(zone['parts']).encode()).hexdigest()[:6]
     if zone['type'] == 'disk':
         c, r = [float(v) for v in zone['center']], float(zone['radius'])
         return '' if (c, r) == ([200.0, 400.0], 50.0) else f'c{c[0]:g}-{c[1]:g}-r{r:g}'

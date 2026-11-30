@@ -13,6 +13,9 @@ Visuals for an explanatory poster (vector PDF + 300 dpi PNG in poster/).
   poster_8_search          a larger search (16 candidates, 40 steps) pays where the task
                            stays feasible (disk), not on the barrier nor the tight frame
   poster_9_barrier         why the barrier resists: the agent stays stuck on its side
+  poster_11_constraints    every constraint tested (exp. 1-13), with the goal
+  poster_10_inference      one inference step: unchanged Diffusion Policy parts (grey) vs
+                           parts added for the spatial constraint (colour)
 
 python poster_figures.py            (about 2 min on CPU: panel 3 samples the policy)
 python poster_figures.py --only 5,8,9
@@ -424,13 +427,13 @@ def gifs(datas, model=0):
 
 # ------------------------------------------------------------------ 8. search budget
 SEARCH = [('none', 'Policy\nseule'), ('lm8h2', 'Sélection\n8 cand. · 24 pas'),
-          ('lm16h4d', 'Sélection\n16 cand. · 40 pas')]
+          ('lm16h4d', 'Sélection\n16 cand. · 40 pas'), ('lm16h4d_dt8', '+ 8 contour-\nnements')]
 SEARCH_C = [('disk', 'Disque', BLUE), ('frame160', 'Cadre 320 px', PURPLE),
             ('barrier', 'Barrière', ORANGE)]
 
 
 def fig_search(D):
-    fig, ax = plt.subplots(figsize=(7.6, 4.8))
+    fig, ax = plt.subplots(figsize=(9.2, 5.0))
     ax.grid(axis='y', color=GRID, lw=0.8); ax.set_axisbelow(True)
     xs = np.arange(len(SEARCH))
     for C, lab, col in SEARCH_C:
@@ -444,12 +447,16 @@ def fig_search(D):
             lo, hi = boot_ci(sc[c])
             ax.plot([x, x], [lo, hi], color=col, lw=1.2, alpha=0.6, zorder=2)
             ax.plot(x, sc[c].mean(), 'o', ms=9, mfc=col, mec=SURF, mew=2, zorder=4)
-        d = sc['lm16h4d'] - sc['lm8h2']
-        lo, hi = boot_ci(d)
-        sig = lo > 0
-        ax.text(xs[-1] + 0.12, ys[-1], f'{lab}\n{fr(100 * d.mean(), 0, sign=True)} pts'
-                f' [{fr(100 * lo, 0, sign=True)} ; {fr(100 * hi, 0, sign=True)}]',
-                va='center', fontsize=10.5, color=INK, fontweight='bold' if sig else None)
+        dy = {'frame160': 0.022, 'barrier': -0.022}.get(C, 0.0)  # the two end points are close
+        ax.text(xs[-1] + 0.14, ys[-1] + dy, lab, va='center', fontsize=11, color=col, fontweight='bold')
+        for a_, b_ in [(1, 2), (2, 3)]:  # paired gain of each step, written on the segment
+            d = sc[SEARCH[b_][0]] - sc[SEARCH[a_][0]]
+            lo, hi = boot_ci(d)
+            sig = lo > 0 or hi < 0
+            ax.text((a_ + b_) / 2, (ys[a_] + ys[b_]) / 2 + 0.025, f'{fr(100 * d.mean(), 0, sign=True)}',
+                    ha='center', va='bottom', fontsize=10, color=col,
+                    fontweight='bold' if sig else None,
+                    bbox=dict(fc=SURF, ec='none', pad=0.6, alpha=0.85))
         if C == 'disk' and D.get(C, 'la8h2') is not None:
             kk = [k for k in keys if k in D.get(C, 'la8h2')]
             y = np.mean([outcome(D.get(C, 'la8h2')[k]) == 'SC' for k in kk])
@@ -457,19 +464,19 @@ def fig_search(D):
             ax.annotate('simulateur exact\n(oracle), 8 cand.', xy=(1, y), xytext=(0.32, y + 0.04),
                         fontsize=9.5, color=MUTED, va='center',
                         arrowprops=dict(arrowstyle='-', color=MUTED, lw=0.8))
-    cost = {'none': '≈ 8 s', 'lm8h2': '≈ 39 s', 'lm16h4d': '≈ 97 s'}
+    cost = {'none': '≈ 8 s', 'lm8h2': '≈ 39 s', 'lm16h4d': '≈ 97 s', 'lm16h4d_dt8': '≈ 110 s'}
     ax.set_xticks(xs)
     ax.set_xticklabels([f'{l}\n{cost[c]} / plan' for c, l in SEARCH], fontsize=10.5)
-    ax.set_xlim(-0.3, len(SEARCH) - 1 + 0.95)
+    ax.set_xlim(-0.3, len(SEARCH) - 1 + 0.85)
     ax.set_ylim(0, 0.8)
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8]); ax.set_yticklabels(['0', '20', '40', '60', '80'])
     ax.set_ylabel('succès sans violation (%)')
     for sp in ('top', 'right'):
         ax.spines[sp].set_visible(False)
-    ax.set_title('Chercher plus loin paie tant que la tâche reste faisable', loc='left',
-                 color=INK, fontsize=13)
-    ax.text(0, -0.27, 'n ≈ 290 épisodes appariés par point, IC 95 % ; écart = 16 cand. − 8 cand. '
-            '(gras : significatif). Temps : GPU P100, 25 épisodes en lot.',
+    ax.set_title('Chercher plus loin aide le disque ; proposer des contournements débloque la barrière',
+                 loc='left', color=INK, fontsize=12.5)
+    ax.text(0, -0.27, 'n ≈ 290 épisodes appariés par point, IC 95 %. Sur les segments : gain apparié en '
+            'points (gras : IC 95 % hors de 0). Temps par plan : GPU P100, 25 épisodes en lot.',
             transform=ax.transAxes, fontsize=8.5, color=MUTED)
     save(fig, 'poster_8_search')
 
@@ -516,20 +523,133 @@ def fig_barrier(D, cfg='lm16h4d', last=100):
     save(fig, 'poster_9_barrier')
 
 
+# ------------------------------------------------------------------ 10. inference anatomy
+def fig_inference():
+    fig, ax = plt.subplots(figsize=(15, 5.6))
+    ax.set_xlim(0, 15); ax.set_ylim(-1.15, 4.6); clean(ax)
+    OLD, OLD_T = '#ecebe7', INK
+    w, h, y = 2.2, 1.7, 1.05
+    boxes = [
+        (0.15, 'Observation', '2 dernières obs. :\nagent + 9 points du bloc', OLD, OLD_T, None),
+        (2.6, 'Débruitage', 'DDPM, 100 étapes,\nU-Net ε_θ figé\nK plans de 16 consignes', OLD, OLD_T, None),
+        (5.05, 'Projection PD', 'trajectoire exécutée\n(PD exact) sortie\nde la zone', BLUE, SURF, '①'),
+        (7.5, 'Candidats', 'K plans projetés\n+ ≤ 8 contournements\ngéométriques', '#7fb0ea', INK, '②'),
+        (9.95, 'Anticipation', '(M + 1) × 8 pas :\nagent = PD exact\nbloc = modèle appris', LIGHT_AQUA, INK, '③'),
+        (12.4, 'Choix', 'max couverture\n− 10 × violation\n− 0,1 × distance', AQUA, SURF, '④'),
+    ]
+    for x, t, sub, fc, tc, num in boxes:
+        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle='round,pad=0.02,rounding_size=0.15',
+                                    fc=fc, ec='none'))
+        ax.text(x + w / 2, y + h - 0.32, t, ha='center', va='center', fontsize=13,
+                fontweight='bold', color=tc)
+        ax.text(x + w / 2, y + 0.62, sub, ha='center', va='center', fontsize=10, color=tc,
+                linespacing=1.35)
+        if num:
+            ax.text(x + w / 2, y + h + 0.22, f'étape {num}', ha='center', va='center', fontsize=10.5,
+                    color=MUTED)
+    for i in range(len(boxes) - 1):
+        x0 = boxes[i][0] + w; x1 = boxes[i + 1][0]
+        ax.add_patch(FancyArrowPatch((x0 + 0.03, y + h / 2), (x1 - 0.03, y + h / 2),
+                                     arrowstyle='-|>', mutation_scale=18, color=MUTED, lw=1.5))
+    # guidance: tested, not kept (dashed, above the denoiser)
+    gx, gy = 2.35, 3.35
+    gw = 2.7
+    ax.add_patch(FancyBboxPatch((gx, gy), gw, 0.95, boxstyle='round,pad=0.02,rounding_size=0.12',
+                                fc='none', ec=MUTED, ls=(0, (4, 3)), lw=1.3))
+    ax.text(gx + gw / 2, gy + 0.62, 'Guidance (option)', ha='center', fontsize=11.5,
+            fontweight='bold', color=MUTED)
+    ax.text(gx + gw / 2, gy + 0.25, 'ε̂ = ε_θ + λ √(1−ᾱ_t) ∇c(Â₀)', ha='center', fontsize=10, color=MUTED)
+    ax.add_patch(FancyArrowPatch((2.6 + w / 2, gy - 0.02), (2.6 + w / 2, y + h + 0.03), arrowstyle='-|>',
+                                 mutation_scale=14, color=MUTED, lw=1.2, ls=(0, (3, 2))))
+    ax.text(gx + gw + 0.15, gy + 0.45, 'testée (exp. 1–5),\ninutile une fois\nl\'étape ① en place',
+            fontsize=9.5, color=MUTED, va='center', style='italic')
+    # learned block model, above the look-ahead
+    bx, by = 9.95, 3.35
+    ax.add_patch(FancyBboxPatch((bx, by), w, 0.95, boxstyle='round,pad=0.02,rounding_size=0.12',
+                                fc='#e3f5ee', ec='none'))
+    ax.text(bx + w / 2, by + 0.62, 'Modèle du bloc', ha='center', fontsize=11.5, fontweight='bold',
+            color=INK)
+    ax.text(bx + w / 2, by + 0.25, 'MLP, 206 démos, 12 s', ha='center', fontsize=10, color=INK)
+    ax.add_patch(FancyArrowPatch((bx + 0.85 * w, by - 0.02), (bx + 0.85 * w, y + h + 0.03), arrowstyle='-|>',
+                                 mutation_scale=14, color=MUTED, lw=1.2))
+    # execution, loop back
+    ax.add_patch(FancyArrowPatch((boxes[-1][0] + w / 2, y - 0.02), (boxes[0][0] + w / 2, y - 0.02),
+                                 connectionstyle='arc3,rad=-0.1', arrowstyle='-|>',
+                                 mutation_scale=18, color=MUTED, lw=1.5))
+    ax.text(7.5, -0.42, 'exécuter les 8 premières consignes du plan choisi (contrôleur PD de Push‑T), '
+            'puis replanifier', ha='center', fontsize=11, color=MUTED, style='italic')
+    # legend
+    lx, ly = 0.15, -1.05
+    for i, (fc, ec, ls, lab) in enumerate([
+            (OLD, 'none', '-', 'Diffusion Policy d\'origine, inchangée (Chi et al., 2023)'),
+            (BLUE, 'none', '-', 'ajouté : ① garantit la contrainte, ②–④ récupèrent la réussite'),
+            ('none', MUTED, (0, (4, 3)), 'testé, non retenu')]):
+        x = lx + [0, 5.5, 12.2][i]
+        ax.add_patch(FancyBboxPatch((x, ly), 0.42, 0.28, boxstyle='round,pad=0.01,rounding_size=0.05',
+                                    fc=fc, ec=ec, ls=ls, lw=1.2))
+        ax.text(x + 0.55, ly + 0.14, lab, va='center', fontsize=10, color=INK)
+    save(fig, 'poster_10_inference')
+
+
+# ------------------------------------------------------------------ 11. constraints panorama
+def fig_constraints():
+    from guidance_experiment import parse_parts
+    W = lambda x0, y0, x1, y1, t=20: dict(type='wall', p0=[x0, y0], p1=[x1, y1], thickness=t, margin=15)
+    multi = lambda spec: dict(type='multi', parts=parse_parts(spec, 15)[0])
+    items = [
+        ('Disque', 'exp. 1–13', dict(type='disk', center=[200, 400], radius=50)),
+        ('Mur', 'exp. 1–8', W(60, 330, 200, 470)),
+        ('Cadre 380 → 220 px', 'rester dedans · exp. 9–12',
+         dict(type='frame', lo=[96, 96], hi=[416, 416])),
+        ('Barrière au milieu', 'exp. 10–13', W(100, 256, 412, 256)),
+        ('Piliers', 'nouveau · exp. 13',
+         multi('disk:156,156,30;disk:356,156,30;disk:156,356,30;disk:356,356,30')),
+        ('Cul-de-sac (U)', 'nouveau · exp. 13',
+         multi('wall:110,110,110,402,20;wall:110,402,402,402,20;wall:402,402,402,110,20')),
+        ('Barrière basse', 'nouveau · exp. 13', multi('wall:60,380,452,380,20')),
+    ]
+    fig, axes = plt.subplots(1, len(items), figsize=(2.3 * len(items), 3.0))
+    for ax, (t, sub, z) in zip(axes, items):
+        ax.set_xlim(0, 512); ax.set_ylim(512, 0); ax.set_aspect('equal'); clean(ax)
+        for sp in ax.spines.values():
+            sp.set_visible(True); sp.set_color(GRID)
+        draw_tee(ax, (256, 256, np.pi / 4), fc=GRID, ec='none', zorder=0)
+        if z['type'] == 'frame':  # the series of frames: draw the 4 sizes
+            for hw, a in [(190, 0.35), (160, 1), (130, 0.35), (110, 0.35)]:
+                ax.add_patch(plt.Rectangle((256 - hw, 256 - hw), 2 * hw, 2 * hw, fc='none', ec=ORANGE,
+                                           lw=1.5 if a == 1 else 1, alpha=a, zorder=1))
+            draw_zone(ax, z)
+        else:
+            draw_zone(ax, z)
+        new_ = sub.startswith('nouveau')
+        ax.set_title(t, fontsize=11.5, color=INK, pad=4, fontweight='bold' if new_ else None)
+        ax.text(0.5, -0.06, sub, transform=ax.transAxes, ha='center', va='top', fontsize=9.5,
+                color=BLUE if new_ else MUTED)
+    fig.text(0.01, -0.06, 'Gris : position cible du T. Orange : zone interdite au centre de l\'agent '
+             '(virtuelle : le bloc peut la traverser). Cadre : l\'agent ne doit pas en sortir.',
+             fontsize=9.5, color=MUTED)
+    fig.tight_layout()
+    save(fig, 'poster_11_constraints')
+
+
 @click.command()
 @click.option('--only', default='', help='comma-separated panel numbers, e.g. 5,6')
 def main(only):
-    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6', '7', '8', '9'}
+    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'}
     datas = {'confirm': Data('data/guidance_output/confirm'), 'frame': Data('data/guidance_output/frame'),
              'exp10': Data('data/guidance_output/exp10')}
     G = 'data/guidance_output/'
-    datas['all'] = Data([G + 'confirm', G + 'frame', G + 'exp10', G + 'exp11'])
+    datas['all'] = Data([G + 'confirm', G + 'frame', G + 'exp10', G + 'exp11', G + 'exp12'])
     if '1' in todo:
         fig_guidance_fade()
     if '2' in todo:
         fig_plan_vs_traj(datas['confirm'])
     if '4' in todo:
         fig_pipeline()
+    if '10' in todo:
+        fig_inference()
+    if '11' in todo:
+        fig_constraints()
     if '5' in todo:
         fig_results({k: datas['all'] for k in datas})
     if '8' in todo:
