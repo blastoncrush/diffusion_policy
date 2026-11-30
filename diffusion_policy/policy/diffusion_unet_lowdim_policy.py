@@ -159,7 +159,10 @@ class DiffusionUnetLowdimPolicy(BaseLowdimPolicy):
         # finally make sure conditioning is enforced
         trajectory = torch.where(condition_mask, condition_data, trajectory)
 
-        # 4. optional projection of the actions onto the feasible set
+        # 4. optional projection of the actions onto the feasible set. The raw (unprojected)
+        # plan is kept: how far the projection moves it measures the conflict between what
+        # the policy wants and the constraint (exp. 14).
+        self._last_raw = trajectory[..., :self.action_dim].detach()
         if self.guidance_project is not None:
             Da = self.action_dim
             proj = self.guidance_project(trajectory[..., :Da].detach())

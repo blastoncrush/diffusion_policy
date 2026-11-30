@@ -34,7 +34,8 @@ import numpy as np
 DEFAULTS = dict(margin=15.0, final_proj=0, best_of_k=1, pd_aware=False, n_action_steps=8,
                 proj_target='waypoints', guidance_mode='x0', recurrence=1, sample_seed=0,
                 lookahead_k=0, lookahead_plans=0, lookahead_model=None,
-                lookahead_dense=0.0, detour=0, detour_margin=0.0)
+                lookahead_dense=0.0, detour=0, detour_margin=0.0,
+                resolve_horizon=0, resolve_intent=False, commit=False)
 CATS = ['SC', 'SV', 'FC', 'FV']
 rng = np.random.default_rng(0)
 

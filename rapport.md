@@ -231,6 +231,7 @@ Le score et le choix sont ceux de la variante simulateur.
 | 11 | Chercher plus : 16 candidats, 40 pas, terme de distance | Aide le disque, pas la barrière. Le terme de distance est neutre. | disque 0,60 → **0,70** ; barrière 0,17 → 0,18 |
 | 12 | Proposer des contournements géométriques | Débloque la barrière, mais nuit au disque. | barrière 0,18 → **0,32** ; disque 0,70 → 0,61 |
 | 13 | Nouveaux obstacles et contournements filtrés | En cours (§6). | — |
+| 14 | Détecter le conflit entre la policy et la contrainte, ne le résoudre que là | Prévue (§6). | — |
 
 ## 5. Résultats clés
 
@@ -275,6 +276,15 @@ Le score et le choix sont ceux de la variante simulateur.
 - **Méthodes :** policy seule ; sélection à 16 candidats ; sélection avec contournements **filtrés**, c'est-à-dire gardés seulement s'ils battent le meilleur plan de la policy d'au moins 0,1.
 - **Contrôle du filtre :** on relance aussi le filtre sur le disque et la barrière, pour vérifier qu'il évite la perte sur le disque sans perdre le gain sur la barrière.
 
+**Expérience 14 (prévue, `job_exp14.sh`) : détecter l'hésitation et ne chercher plus qu'à ce moment-là.**
+- **Constat.** Les échecs passent 16 à 25 % de leurs pas à hésiter près de la zone : l'agent bouge, n'avance pas, et le bloc reste immobile. Les succès n'y passent que 2 %, et la policy sans contrainte presque jamais. Dans 93 à 98 % de ces échecs, la policy libre traverse la zone ; sur le disque, l'hésitation commence au pas même où elle y entrerait (`hesitation.py`).
+- **Détecteur, gratuit.** Il y a *conflit* quand la projection doit déplacer le plan médian de plus de 5 px, autrement dit quand la policy veut passer par la zone. Le mode « résolution » se déclenche après deux conflits de suite, ou un conflit accompagné d'hésitation.
+- **Résolution, seulement quand le mode se déclenche :**
+  - un horizon d'anticipation allongé (72 pas au lieu de 40) ;
+  - la simulation de la policy **sans contrainte**, en imagination, avec le modèle du bloc. Les contournements visent l'endroit où elle ressortirait de la zone ;
+  - un engagement : le contournement choisi est suivi jusqu'au bout.
+- **Hypothèses.** L'hésitation dans les échecs est divisée par deux, la barrière atteint au moins 0,32 sans que le disque baisse, et le surcoût de calcul reste limité.
+
 ## Reproductibilité
 
 | Fichier | Rôle |
@@ -283,6 +293,7 @@ Le score et le choix sont ceux de la variante simulateur.
 | `guidance_experiment.py` | Coûts, modèle PD, projection, sélection, rollouts |
 | `block_model.py` | Modèle du bloc appris sur les démonstrations : `python block_model.py` |
 | `detour.py` | Contournements géométriques |
+| `hesitation.py` | Mesure de l'hésitation : `python hesitation.py -r <dossier>` |
 | `guidance_stats.py` | Tests appariés : `python guidance_stats.py -r <dossier> --pool_models` |
 | `poster_figures.py`, `guidance_figures.py` | Figures du poster et du rapport |
 | `job_exp*.sh` | Jobs SLURM, un par expérience |

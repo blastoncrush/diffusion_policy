@@ -140,9 +140,12 @@ def _resample(poly, speed):
 
 
 def detour_routes(p, bpose, zone, n_dir=8, radius=BLOCK_R + 5, speed=20.0, max_steps=24,
-                  min_len=60.0):
-    """Repositioning routes from the agent position p to n_dir points around the block.
-    Routes shorter than min_len are dropped (the policy already proposes local moves)."""
+                  min_len=60.0, targets=None):
+    """Repositioning routes from the agent position p to n_dir points around the block, or
+    to the given `targets` (exp. 14: where the unconstrained policy, imagined, would go).
+    Targets are first pushed out of the constraint's clearance band and out of the disc that
+    holds the block (the policy finishes the approach). Routes shorter than min_len are
+    dropped (the policy already proposes local moves)."""
     p = np.asarray(p, float)
     c = zone.get('margin', 15.0) + 10.0
     ctr = np.asarray(bpose[:2], float) + _rot(bpose[2]) @ CENTER
@@ -151,14 +154,33 @@ def detour_routes(p, bpose, zone, n_dir=8, radius=BLOCK_R + 5, speed=20.0, max_s
     if np.linalg.norm(q - p) > 0:  # pressed against the constraint: back away from it first
         start.append(q)
     d = np.linalg.norm(start[-1] - ctr)
-    if d < BLOCK_R + 1:  # in contact: back away radially from the block
-        q = ctr + (start[-1] - ctr) / max(d, 1e-6) * (BLOCK_R + 2)
-        if not _clear(start[-1], q, zone, c):
+    if d < BLOCK_R + 1:  # in contact: back away from the block, radially if possible,
+        # else in the nearest direction that stays clear of the constraint (an agent wedged
+        # between the block and a barrier cannot back away radially: exp. 14)
+        base = np.arctan2(*(start[-1] - ctr)[::-1])
+        angs = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        angs = angs[np.argsort(np.abs((angs - base + np.pi) % (2 * np.pi) - np.pi))]
+        for a in angs:
+            q = ctr + (BLOCK_R + 2) * np.array([np.cos(a), np.sin(a)])
+            if _clear(start[-1], q, zone, c):
+                start.append(q)
+                break
+        else:
             return []
-        start.append(q)
     routes, graph = [], _graph(zone, c, ctr)
-    for a in np.linspace(0, 2 * np.pi, n_dir, endpoint=False) + bpose[2]:
-        t = ctr + radius * np.array([np.cos(a), np.sin(a)])
+    if targets is None:
+        targets = [ctr + radius * np.array([np.cos(a), np.sin(a)])
+                   for a in np.linspace(0, 2 * np.pi, n_dir, endpoint=False) + bpose[2]]
+    else:
+        tg = []
+        for t in targets:
+            t = _escape(np.asarray(t, float), zone, c)
+            d = np.linalg.norm(t - ctr)
+            if d < BLOCK_R + 2:
+                t = ctr + (t - ctr) / max(d, 1e-6) * (BLOCK_R + 2)
+            tg.append(t)
+        targets = tg
+    for t in targets:
         poly = _path(start[-1], t, zone, c, ctr, graph)
         if poly is not None:
             poly = start[:-1] + poly
