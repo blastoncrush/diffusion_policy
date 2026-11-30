@@ -1,15 +1,14 @@
 """
-Visuals for an explanatory poster (vector PDF + 300 dpi PNG in poster/).
+Visuals for an explanatory poster (300 dpi PNG in poster/).
 
   poster_1_guidance_fade   why denoising guidance alone fails: its step vanishes at the end
   poster_2_plan_vs_traj    the plan is not the trajectory: commands outside, agent inside;
                            projecting the EXECUTED (PD) trajectory fixes it (real state)
   poster_3_selection       propose - predict - select: 8 candidate plans from one real state,
                            their consequences predicted by the learned block model, best kept
-  poster_4_pipeline        the method in one diagram
   poster_5_results         P(success without violation) for every constraint and method
   poster_6_trajectories    one episode per constraint: free policy / selection
-  poster_7_<C>.gif         animated version of poster 6
+  poster_7_<C>.gif         animated version of poster 6 (disk, barrier)
   poster_8_search          a larger search (16 candidates, 40 steps) pays where the task
                            stays feasible (disk), not on the barrier nor the tight frame
   poster_9_barrier         why the barrier resists: the agent stays stuck on its side
@@ -48,7 +47,6 @@ CKPT = 'data/checkpoints/pusht_lowdim_cnn_epoch0550_0.969.ckpt'
 
 def save(fig, name):
     OUT.mkdir(exist_ok=True)
-    fig.savefig(OUT / f'{name}.pdf', bbox_inches='tight')
     fig.savefig(OUT / f'{name}.png', dpi=300, bbox_inches='tight')
     plt.close(fig)
     print('saved', OUT / f'{name}.png')
@@ -293,41 +291,6 @@ def fig_selection(D, seed=4300101, steps=(96,)):
     print(f'   kept step {t_best}')
 
 
-# ------------------------------------------------------------------ 4. pipeline
-def fig_pipeline():
-    fig, ax = plt.subplots(figsize=(13, 3.9))
-    ax.set_xlim(0, 13); ax.set_ylim(-0.6, 3.3); clean(ax)
-    boxes = [
-        (0.2, 'Observation', 'positions du bloc\net de l\'agent', GRID, INK),
-        (2.65, 'Diffusion Policy', 'K = 8 plans de 16\nconsignes (figée)', '#d5e4f7', INK),
-        (5.1, 'Projection PD', 'trajectoire exécutée\nexacte hors de la zone', BLUE, SURF),
-        (7.55, 'Prédiction', '24 pas : agent (PD exact)\n+ bloc (modèle appris)', LIGHT_AQUA, INK),
-        (10.0, 'Sélection', 'meilleure couverture\nsans violation', AQUA, SURF),
-    ]
-    w, h, y = 2.15, 1.75, 0.95
-    for x, t, sub, fc, tc in boxes:
-        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle='round,pad=0.02,rounding_size=0.15',
-                                    fc=fc, ec='none'))
-        ax.text(x + w / 2, y + h - 0.42, t, ha='center', va='center', fontsize=13,
-                fontweight='bold', color=tc)
-        ax.text(x + w / 2, y + 0.6, sub, ha='center', va='center', fontsize=10.5, color=tc)
-    for i in range(len(boxes) - 1):
-        x0 = boxes[i][0] + w; x1 = boxes[i + 1][0]
-        ax.add_patch(FancyArrowPatch((x0 + 0.03, y + h / 2), (x1 - 0.03, y + h / 2),
-                                     arrowstyle='-|>', mutation_scale=18, color=MUTED, lw=1.5))
-    # loop back: execute 8 steps
-    ax.add_patch(FancyArrowPatch((boxes[-1][0] + w / 2, y - 0.02), (boxes[0][0] + w / 2, y - 0.02),
-                                 connectionstyle='arc3,rad=-0.12', arrowstyle='-|>',
-                                 mutation_scale=18, color=MUTED, lw=1.5))
-    ax.text(6.5, -0.12, 'exécuter 8 pas du plan choisi, puis replanifier', ha='center',
-            fontsize=11, color=MUTED, style='italic')
-    ax.text(5.1 + w / 2, y + h + 0.22, 'garantit la contrainte', ha='center', fontsize=10.5,
-            color=BLUE, fontweight='bold')
-    ax.text(8.775 + 0.0, y + h + 0.22, 'récupère de la réussite', ha='center', fontsize=10.5,
-            color='#0b6e4a', fontweight='bold')
-    save(fig, 'poster_4_pipeline')
-
-
 # ------------------------------------------------------------------ 5. results
 GROUPS = [('Disque', 'confirm', 'disk'), ('Mur', 'confirm', 'wall'),
           ('Barrière\nau milieu', 'exp10', 'barrier'),
@@ -414,8 +377,7 @@ def fig_trajectories(datas, model=0):
 
 def gifs(datas, model=0):
     """Animated version of poster 6, one gif per constraint (policy alone vs selection)."""
-    rows = [(datas['confirm'], 'disk'), (datas['confirm'], 'wall'), (datas['exp10'], 'barrier'),
-            (datas['frame'], 'frame160')]
+    rows = [(datas['confirm'], 'disk'), (datas['exp10'], 'barrier')]
     for D, C in rows:
         if D.get(C, 'lm8h2') is None:
             continue
@@ -635,7 +597,7 @@ def fig_constraints():
 @click.command()
 @click.option('--only', default='', help='comma-separated panel numbers, e.g. 5,6')
 def main(only):
-    todo = set(only.split(',')) if only else {'1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'}
+    todo = set(only.split(',')) if only else {'1', '2', '3', '5', '6', '7', '8', '9', '10', '11'}
     datas = {'confirm': Data('data/guidance_output/confirm'), 'frame': Data('data/guidance_output/frame'),
              'exp10': Data('data/guidance_output/exp10')}
     G = 'data/guidance_output/'
@@ -644,8 +606,6 @@ def main(only):
         fig_guidance_fade()
     if '2' in todo:
         fig_plan_vs_traj(datas['confirm'])
-    if '4' in todo:
-        fig_pipeline()
     if '10' in todo:
         fig_inference()
     if '11' in todo:
