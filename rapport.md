@@ -124,6 +124,80 @@ On impose à une policy **déjà entraînée** une contrainte spatiale qu'elle n
 | + sélection, 16 candidats sur 40 pas | 97 s |
 | + contournements | 110 s |
 
+### 2.3 Les trois méthodes comparées en détail
+
+Les résultats comparent trois méthodes. Chacune ajoute quelque chose à la précédente.
+
+| | Projection PD | Sélection · simulateur | Sélection · modèle appris |
+|---|---|---|---|
+| Étapes utilisées | ① | ① ② ③ ④, bloc prédit par le simulateur | ① ② ③ ④, bloc prédit par le modèle appris |
+| Ce qu'il faut connaître | contrôleur PD de l'agent, géométrie de la zone | **tout l'état du simulateur** (privilégié) | contrôleur PD, géométrie de la zone, démonstrations |
+| Déployable sur un vrai robot | oui | **non** (c'est une borne supérieure) | oui |
+| Garantie de contrainte | oui (modèle PD exact) | oui (chaque candidat est projeté) | oui (chaque candidat est projeté) |
+| P(SC), disque / mur | 0,48 / 0,48 | 0,67 / 0,64 | 0,60 / 0,58 (0,70 sur le disque avec 16 candidats) |
+| Temps par plan | 8 s | 36 s | 39 s (97 s avec 16 candidats) |
+
+#### Projection PD (`--proj_target pd --final_proj 10`)
+
+C'est un **filtre** placé entre la policy et le robot. Il ne change pas *ce que* la policy veut faire, seulement *où* passe l'agent.
+
+1. La policy produit un plan de 16 consignes A, débruité normalement.
+2. On mesure l'état actuel de l'agent : sa position p₀ et sa vitesse v₀.
+3. On calcule les positions que l'agent va réellement traverser, sous-pas par sous-pas (10 par consigne) : P(A) = M·A + m_p·p₀ + m_v·v₀. C'est exact, car le contrôleur PD de Push‑T est linéaire.
+4. On évalue le coût c(P(A)), soit la somme des profondeurs de pénétration au carré, sur ces positions et non sur les consignes.
+5. On fait 10 pas de descente sur A, chacun préconditionné par la diagonale de Gauss-Newton (n_sous-pas / Σ M²), amorti d'un facteur 0,5 et plafonné à s px par consigne.
+   - Chaque pas recule la consigne fautive juste assez pour que l'agent ne coupe plus le virage.
+   - Les consignes sans risque ne bougent pas.
+6. Les 8 premières consignes corrigées sont exécutées, puis on replanifie.
+
+**Pourquoi elle est nécessaire.** Corriger seulement les consignes ne suffit pas : l'agent suit le PD avec retard et coupe les virages. Avec des consignes toutes hors du disque, 54 % des épisodes y entraient encore (exp. 1 bis).
+
+**Ce qu'elle ne fait pas.** Elle déforme localement le plan sans en changer la stratégie. Si la policy veut finir la tâche en poussant depuis l'intérieur du disque, l'agent s'arrête au bord et l'épisode échoue, souvent à 99 % de couverture.
+
+#### Sélection par anticipation, avec le simulateur (`--lookahead_k 8 --lookahead_plans 2`)
+
+Plutôt que de corriger un seul plan, on en **compare plusieurs** selon leurs conséquences.
+
+1. La policy est tirée K = 8 fois sur la même observation, avec des bruits initiaux différents. On obtient 8 plans, souvent des stratégies différentes : pousser par la gauche, par la droite, repositionner l'agent… Chacun est projeté (projection PD), donc sans violation.
+2. Pour chaque candidat, on **copie l'état complet du simulateur** Push‑T (pymunk) : position et vitesse de l'agent, pose et vitesse du bloc.
+3. Dans cette copie privée, on exécute les 8 consignes du candidat. On laisse ensuite la même méthode, policy puis projection, planifier et exécuter M = 2 plans de plus. Au total, on observe 24 pas.
+4. On note la couverture maximale atteinte et une éventuelle violation. Le score vaut couverture max − 10 × violation.
+5. Seul le meilleur candidat est exécuté, et seulement ses 8 premières consignes. Puis on recommence.
+
+Le simulateur prédit parfaitement les contacts entre l'agent et le bloc, mais c'est une **information privilégiée**. Sur un vrai robot, on ne dispose pas d'une copie exacte du monde. Cette variante mesure donc *combien on gagnerait au mieux* à choisir le plan : c'est une borne supérieure, pas une méthode déployable.
+
+#### Sélection par anticipation, avec le modèle appris (`--lookahead_model data/block_model.pt`)
+
+C'est la même procédure, mais **sans simulateur**. La copie du monde est remplacée par deux modèles.
+
+**L'agent : le modèle PD exact.** On applique les mêmes équations qu'à l'étape ①, sous-pas par sous-pas. L'agent est cinématique : les contacts ne le freinent pas, donc cette prédiction est exacte même quand il pousse le bloc.
+
+**Le bloc : un modèle appris** (`block_model.py`).
+- Dans Push‑T, le bloc est quasi statique. Il perd sa vitesse à chaque sous-pas, et ne bouge que lorsque l'agent le pousse. Son déplacement sur un pas dépend donc seulement de sa pose et du chemin parcouru par l'agent.
+- **Entrée :** les 10 positions de l'agent pendant le pas, exprimées dans le repère du bloc (20 nombres). Le modèle est ainsi invariant par translation et rotation.
+- **Sortie :** le déplacement du bloc (Δx, Δy, Δθ) dans son repère.
+- **Réseau :** un MLP à 3 couches cachées de 256 neurones.
+- **Porte de contact :** si aucun point du chemin ne passe à moins de 18 px du T, le déplacement est exactement nul. Le bloc ne dérive donc jamais sans contact.
+- **Données :** les 206 démonstrations, et rien d'autre. Les transitions sont extraites en rejouant le PD sur les actions enregistrées. L'entraînement prend 12 s sur CPU.
+- **Précision, sur des démonstrations jamais vues :**
+
+  | Horizon | Erreur médiane sur les coins du T | Bloc supposé immobile |
+  |---|---|---|
+  | 1 pas | 0,9 px | 4,1 px |
+  | 24 pas, en boucle ouverte | 4,2 px | 33 px |
+
+**Déroulement de l'anticipation.** À chaque pas prédit :
+1. on avance l'agent par le modèle PD et le bloc par le modèle appris ;
+2. on reconstruit l'observation que la policy aurait vue (agent + 9 points du bloc prédit), pour qu'elle planifie les M plans suivants ;
+3. on calcule la couverture géométriquement, par l'intersection du T prédit et de la cible.
+
+Le score et le choix sont ceux de la variante simulateur.
+
+**Bilan.** La méthode est **déployable** : elle n'utilise que les démonstrations, le contrôleur de l'agent et la géométrie de la contrainte.
+- Avec 8 candidats sur 24 pas, elle conserve 62 % du gain du simulateur.
+- Ce qu'elle perd vient de l'erreur du modèle du bloc, qui s'accumule au-delà de 8 pas : sur 8 pas seulement, elle égale le simulateur (0,58 contre 0,58).
+- Elle rattrape ce retard en cherchant plus. Avec 16 candidats sur 40 pas, elle atteint 0,70 sur le disque, au-dessus du simulateur à 8 candidats (0,67).
+
 ## 3. Métriques et protocole
 
 | Métrique | Définition |
