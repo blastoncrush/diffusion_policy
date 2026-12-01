@@ -295,17 +295,21 @@ def fig_selection(D, seed=4300101, steps=(96,)):
 GROUPS = [('Disque', 'confirm', 'disk'), ('Mur', 'confirm', 'wall'),
           ('Barrière\nau milieu', 'exp10', 'barrier'),
           ('Cadre\n380 px', 'frame', 'frame190'), ('Cadre\n320 px', 'frame', 'frame160'),
-          ('Cadre\n260 px', 'frame', 'frame130'), ('Cadre\n220 px', 'exp10', 'frame110')]
+          ('Cadre\n260 px', 'frame', 'frame130'), ('Cadre\n220 px', 'exp10', 'frame110'),
+          ('Barrière\nbasse', 'exp13', 'barrier_low'), ('Piliers', 'exp13', 'pillars'),
+          ('Cul-de-sac\n(U)', 'exp13', 'ushape')]
 SERIES = [('none', 'Policy seule', MUTED),
           ('lm8h2', 'Sélection apprise · 8 candidats, 24 pas', AQUA),
-          ('lm16h4d', 'Sélection apprise · 16 candidats, 40 pas', DARK_AQUA)]
+          ('lm16h4d', 'Sélection apprise · 16 candidats, 40 pas', DARK_AQUA),
+          ('lm16h4d_dt8g', '16 candidats + contournements filtrés', BLUE)]
 
 
 def fig_results(datas):
-    groups = [g for g in GROUPS if datas[g[1]].get(g[2], 'lm8h2') is not None]
-    fig, ax = plt.subplots(figsize=(12, 4.8))
+    groups = [g for g in GROUPS if datas[g[1]].get(g[2], 'none') is not None
+              and any(datas[g[1]].get(g[2], c) is not None for c, _, _ in SERIES[1:])]
+    fig, ax = plt.subplots(figsize=(15, 4.9))
     ax.grid(axis='y', color=GRID, lw=0.8); ax.set_axisbelow(True)
-    width = 0.27
+    width = 0.2
     for g, (lab, root, C) in enumerate(groups):
         D = datas[root]
         present = [s for s in SERIES if D.get(C, s[0]) is not None]
@@ -320,13 +324,13 @@ def fig_results(datas):
             lo, hi = boot_ci(sc)
             ax.bar(x, sc.mean(), width * 0.86, color=col, zorder=2)
             ax.plot([x, x], [lo, hi], color=INK, lw=1, zorder=3)
-            ax.text(x, hi + 0.015, f'{100 * sc.mean():.0f}', ha='center', va='bottom', fontsize=10,
+            ax.text(x, hi + 0.015, f'{100 * sc.mean():.0f}', ha='center', va='bottom', fontsize=9,
                     bbox=dict(fc=SURF, ec='none', pad=0.5, alpha=0.9), zorder=5,
                     color=INK, fontweight='bold' if cfg != 'none' else None)
             if vi > 0.005:
                 ax.text(x, hi + 0.06, f'viol.\n{100 * vi:.0f} %', ha='center', va='bottom',
                         fontsize=8.5, color=RED, fontweight='bold', zorder=4)
-    ax.set_xticks(range(len(groups))); ax.set_xticklabels([g[0] for g in groups], fontsize=12)
+    ax.set_xticks(range(len(groups))); ax.set_xticklabels([g[0] for g in groups], fontsize=11.5)
     ax.set_ylabel('succès sans violation (%)')
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8]); ax.set_yticklabels(['0', '20', '40', '60', '80'])
     ax.set_ylim(0, 0.9)
@@ -337,7 +341,7 @@ def fig_results(datas):
               bbox_to_anchor=(0.5, 1.2))
     ax.text(0.0, -0.2, 'Graines nouvelles × 3 modèles (n ≈ 290 épisodes par barre), IC 95 %. '
             'Sélection : 0 violation partout. En rouge : violations de la policy seule.\n'
-            'Recherche à 16 candidats et 40 pas : testée sur le disque, la barrière et le cadre de 320 px.',
+            'Barre absente : configuration non testée sur cette contrainte.',
             transform=ax.transAxes, ha='left', va='top', fontsize=9, color=MUTED)
     save(fig, 'poster_5_results')
 
@@ -389,8 +393,8 @@ def gifs(datas, model=0):
 
 # ------------------------------------------------------------------ 8. search budget
 SEARCH = [('none', 'Policy\nseule'), ('lm8h2', 'Sélection\n8 cand. · 24 pas'),
-          ('lm16h4d', 'Sélection\n16 cand. · 40 pas'), ('lm16h4d_dt8', '+ 8 contour-\nnements')]
-SEARCH_C = [('disk', 'Disque', BLUE), ('frame160', 'Cadre 320 px', PURPLE),
+          ('lm16h4d', 'Sélection\n16 cand. · 40 pas'), ('lm16h4d_dt8g', '+ contournements\nfiltrés')]
+SEARCH_C = [('disk', 'Disque', BLUE), ('barrier_low', 'Barrière basse', PURPLE),
             ('barrier', 'Barrière', ORANGE)]
 
 
@@ -399,24 +403,32 @@ def fig_search(D):
     ax.grid(axis='y', color=GRID, lw=0.8); ax.set_axisbelow(True)
     xs = np.arange(len(SEARCH))
     for C, lab, col in SEARCH_C:
-        if any(D.get(C, c) is None for c, _ in SEARCH):
+        ix = [i for i, (c, _) in enumerate(SEARCH) if D.get(C, c) is not None]  # tested configs
+        if len(ix) < 2:
             continue
-        keys = D.common(C, [c for c, _ in SEARCH])
-        sc = {c: np.array([outcome(D.get(C, c)[k]) == 'SC' for k in keys], float) for c, _ in SEARCH}
-        ys = [sc[c].mean() for c, _ in SEARCH]
-        ax.plot(xs, ys, color=col, lw=2, zorder=3)
-        for x, (c, _) in zip(xs, SEARCH):
+        keys = D.common(C, [SEARCH[i][0] for i in ix])
+        sc = {SEARCH[i][0]: np.array([outcome(D.get(C, SEARCH[i][0])[k]) == 'SC' for k in keys], float)
+              for i in ix}
+        ys = {i: sc[SEARCH[i][0]].mean() for i in ix}
+        for a_, b_ in zip(ix[:-1], ix[1:]):  # dashed across a configuration not tested here
+            ax.plot([a_, b_], [ys[a_], ys[b_]], color=col, lw=2, zorder=3,
+                    ls='-' if b_ == a_ + 1 else (0, (3, 3)))
+        for x in ix:
+            c = SEARCH[x][0]
             lo, hi = boot_ci(sc[c])
             ax.plot([x, x], [lo, hi], color=col, lw=1.2, alpha=0.6, zorder=2)
             ax.plot(x, sc[c].mean(), 'o', ms=9, mfc=col, mec=SURF, mew=2, zorder=4)
-        dy = {'frame160': 0.022, 'barrier': -0.022}.get(C, 0.0)  # the two end points are close
-        ax.text(xs[-1] + 0.14, ys[-1] + dy, lab, va='center', fontsize=11, color=col, fontweight='bold')
+        dy = {'barrier_low': 0.022, 'barrier': -0.022}.get(C, 0.0)  # the two end points are close
+        ax.text(ix[-1] + 0.14, ys[ix[-1]] + dy, lab, va='center', fontsize=11, color=col, fontweight='bold')
         for a_, b_ in [(1, 2), (2, 3)]:  # paired gain of each step, written on the segment
+            if a_ not in ys or b_ not in ys:
+                continue
             d = sc[SEARCH[b_][0]] - sc[SEARCH[a_][0]]
             lo, hi = boot_ci(d)
             sig = lo > 0 or hi < 0
-            ax.text((a_ + b_) / 2, (ys[a_] + ys[b_]) / 2 + 0.025, f'{fr(100 * d.mean(), 0, sign=True)}',
-                    ha='center', va='bottom', fontsize=10, color=col,
+            below = C == 'barrier_low'  # keep its labels apart from the barrier's
+            ax.text((a_ + b_) / 2, (ys[a_] + ys[b_]) / 2 + (-0.035 if below else 0.025),
+                    f'{fr(100 * d.mean(), 0, sign=True)}', ha='center', va='top' if below else 'bottom', fontsize=10, color=col,
                     fontweight='bold' if sig else None,
                     bbox=dict(fc=SURF, ec='none', pad=0.6, alpha=0.85))
         if C == 'disk' and D.get(C, 'la8h2') is not None:
@@ -426,7 +438,7 @@ def fig_search(D):
             ax.annotate('simulateur exact\n(oracle), 8 cand.', xy=(1, y), xytext=(0.32, y + 0.04),
                         fontsize=9.5, color=MUTED, va='center',
                         arrowprops=dict(arrowstyle='-', color=MUTED, lw=0.8))
-    cost = {'none': '≈ 8 s', 'lm8h2': '≈ 39 s', 'lm16h4d': '≈ 97 s', 'lm16h4d_dt8': '≈ 110 s'}
+    cost = {'none': '≈ 8 s', 'lm8h2': '≈ 39 s', 'lm16h4d': '≈ 97 s', 'lm16h4d_dt8g': '≈ 115 s'}
     ax.set_xticks(xs)
     ax.set_xticklabels([f'{l}\n{cost[c]} / plan' for c, l in SEARCH], fontsize=10.5)
     ax.set_xlim(-0.3, len(SEARCH) - 1 + 0.85)
@@ -435,7 +447,7 @@ def fig_search(D):
     ax.set_ylabel('succès sans violation (%)')
     for sp in ('top', 'right'):
         ax.spines[sp].set_visible(False)
-    ax.set_title('Chercher plus loin aide le disque ; proposer des contournements débloque la barrière',
+    ax.set_title('Chercher plus loin aide le disque ; des contournements filtrés débloquent la barrière',
                  loc='left', color=INK, fontsize=12.5)
     ax.text(0, -0.27, 'n ≈ 290 épisodes appariés par point, IC 95 %. Sur les segments : gain apparié en '
             'points (gras : IC 95 % hors de 0). Temps par plan : GPU P100, 25 épisodes en lot.',
@@ -601,7 +613,7 @@ def main(only):
     datas = {'confirm': Data('data/guidance_output/confirm'), 'frame': Data('data/guidance_output/frame'),
              'exp10': Data('data/guidance_output/exp10')}
     G = 'data/guidance_output/'
-    datas['all'] = Data([G + 'confirm', G + 'frame', G + 'exp10', G + 'exp11', G + 'exp12'])
+    datas['all'] = Data([G + 'confirm', G + 'frame', G + 'exp10', G + 'exp11', G + 'exp12', G + 'exp13'])
     if '1' in todo:
         fig_guidance_fade()
     if '2' in todo:
@@ -611,7 +623,7 @@ def main(only):
     if '11' in todo:
         fig_constraints()
     if '5' in todo:
-        fig_results({k: datas['all'] for k in datas})
+        fig_results({g[1]: datas['all'] for g in GROUPS})
     if '8' in todo:
         fig_search(datas['all'])
     if '9' in todo:

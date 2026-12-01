@@ -786,6 +786,52 @@ Avec 8 candidats seulement, les contournements apportent +0,04 sur la barrière 
 - **H12b, rejetée :** le disque perd 0,08. Les contournements y remplacent de bons plans de la policy, sur la foi de petits avantages prédits par le modèle appris.
 - **H12c, remplie :** le cadre ne change pas.
 
+### 16.5 Expérience 13 : nouveaux obstacles, contournements filtrés
+
+P(SC), 3 modèles regroupés, épisodes appariés ; « filtrés » : un contournement n'est gardé que s'il bat le meilleur plan de la policy de 0,1 de score. Violation : 0 pour toutes les sélections.
+
+| Contrainte | Policy seule (violation) | 16 cand. · 40 pas | + contournements (exp. 12) | + contournements filtrés | Δ filtrés − 16 cand. [IC 95 %] |
+|---|---|---|---|---|---|
+| Disque | 0,12 (0,80) | 0,70 | 0,61 | **0,73** | +0,03 [−0,03 ; +0,08], n.s. |
+| Barrière | 0,04 (0,93) | 0,18 | 0,32 | **0,32** | +0,14 [+0,09 ; +0,20], p = 1·10⁻⁶ |
+| Barrière basse | 0,04 (0,92) | 0,24 | — | **0,32** | +0,08 [+0,04 ; +0,12], p = 5·10⁻⁴ |
+| Piliers | 0,00 (0,97) | 0,37 | — | 0,39 | +0,02 [−0,04 ; +0,08], n.s. |
+| Cul-de-sac (U) | 0,00 (1,00) | 0,14 | — | 0,15 | +0,02 [−0,01 ; +0,05], n.s. |
+
+- Les contournements ne sont plus choisis que dans 6 à 10 % des plans, contre 27 à 35 % sans filtre.
+- Couverture maximale médiane des échecs (16 cand.) : piliers 0,50, barrière basse 0,07, U 0,00. Dans le U, le bloc n'est jamais amené vers la cible.
+
+### 16.6 Expérience 14 : détecter le conflit, le résoudre seulement là
+
+Appariée avec 16 cand. · 40 pas (exp. 11). « Déclenché » : part des décisions en mode résolution.
+
+| Contrainte | Variante | P(SC) | Δ [IC 95 %] | Déclenché | Temps par plan |
+|---|---|---|---|---|---|
+| Barrière | policy libre imaginée + engagement | **0,35** | **+0,18 [+0,12 ; +0,23]**, p = 4·10⁻¹¹ | 30 % | 107 s (=) |
+| Barrière | horizon 72 pas | 0,20 | +0,03 [−0,01 ; +0,07], n.s. | 59 % | 166 s |
+| Barrière | les deux | 0,32 | +0,14 [+0,09 ; +0,20] | 32 % | 156 s |
+| Disque | policy libre imaginée + engagement | 0,63 | −0,07 [−0,12 ; −0,02], p = 0,01 | 14 % | 95 s |
+| Disque | horizon 72 pas | 0,67 | −0,03, n.s. | 16 % | 119 s |
+| Disque | les deux | 0,68 | −0,02, n.s. | 11 % | 121 s |
+| Cadre 320 px | les trois variantes | 0,36 à 0,37 | ≈ 0, n.s. | 42 à 51 % | 110 à 162 s |
+
+- **Barrière, policy libre imaginée :** 58 épisodes gagnés pour 7 perdus. Comparée aux contournements filtrés génériques (exp. 13) : +0,03 [−0,03 ; +0,09], n.s.
+- **Disque :** 66 % des épisodes déclenchent au moins une fois. Parmi les épisodes perdus par la variante « policy libre imaginée », 89 % avaient déclenché et 63 % avaient suivi un contournement, contre 33 % parmi les épisodes gagnés.
+- **Hésitation dans les échecs** (`hesitation.py`, part des pas) :
+
+  | Variante | Barrière | Disque | Cadre 320 px |
+  |---|---|---|---|
+  | 16 cand. · 40 pas | 0,19 | 0,25 | 0,16 |
+  | policy libre imaginée | **0,07** | 0,16 | 0,26 |
+  | horizon 72 pas | 0,17 | 0,25 | 0,15 |
+  | les deux | **0,08** | 0,13 | 0,24 |
+  | contournements filtrés (exp. 13) | 0,18 | 0,25 | — |
+
+- **Verdicts.**
+  - H14a est remplie sur la barrière : l'hésitation est divisée par 2,7, mais seulement par les variantes qui imaginent la policy libre. Sur le disque, elle baisse d'un tiers à moitié ; sur le cadre, elle ne baisse pas.
+  - H14b n'est remplie que par « les deux » (barrière 0,32, disque 0,68), et elle ne fait pas mieux que les contournements filtrés.
+  - H14c est remplie pour la variante « policy libre imaginée », pas pour l'horizon long.
+
 ## Références
 
 - Chi et al., *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion*, RSS 2023.

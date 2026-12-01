@@ -7,8 +7,9 @@
 On impose à une policy **déjà entraînée** une contrainte spatiale qu'elle n'a jamais vue : un disque interdit, un mur, une barrière, ou un cadre dont l'agent ne doit pas sortir. Rien n'est réentraîné, tout se passe à l'inférence.
 
 - **Garantir la contrainte.** Il faut corriger la trajectoire que l'agent va réellement suivre, et non le plan de la policy. Cette trajectoire se calcule exactement à partir du contrôleur PD. On obtient **0 violation** dans toutes les expériences, sauf pour les agents qui démarrent dans la zone.
-- **Garder la réussite.** On choisit, parmi plusieurs plans de la policy, celui dont les conséquences prédites par un modèle appris sur les démonstrations sont les meilleures. Sur le disque, la réussite sans violation passe de 0,12 (policy seule) à **0,70**, pour 0,67 sans contrainte.
-- **Les limites.** Quand la bonne manœuvre ne fait jamais partie des plans de la policy, il faut la lui proposer. Des contournements géométriques font passer la barrière de 0,17 à 0,32. Quand la contrainte rend la tâche impossible (un cadre serré), aucune méthode à l'inférence ne compense.
+- **Garder la réussite.** On choisit, parmi plusieurs plans de la policy, celui dont les conséquences prédites par un modèle appris sur les démonstrations sont les meilleures. Sur le disque, la réussite sans violation passe de 0,12 (policy seule) à **0,73**, au niveau de la policy sans contrainte (0,67).
+- **Proposer ce que la policy ne propose pas.** Quand la bonne manœuvre ne fait jamais partie des plans de la policy, comme contourner une longue barrière, on ajoute des contournements géométriques, gardés seulement s'ils battent nettement les plans de la policy. La barrière passe de 0,17 à 0,32, sans rien perdre ailleurs.
+- **Les limites.** Avec un cul-de-sac, des piliers ou un cadre serré, on reste loin de la policy libre (0,15 à 0,39, contre 0,67). L'agent n'y amène jamais le bloc vers la cible, et ce n'est plus une question de choix de trajectoire.
 - **La guidance du débruitage,** point de départ du projet, ne fait pas le travail : elle s'éteint en fin de débruitage, et elle agit sur le plan au lieu de la trajectoire.
 
 ## 1. Le problème
@@ -230,8 +231,8 @@ Le score et le choix sont ceux de la variante simulateur.
 | 10 | Plus dur : cadre de 220 px, barrière au milieu | Le cadre est infaisable. La barrière n'est qu'à moitié résolue. | cadre 0,01 → 0,02 ; barrière 0,04 → 0,17 |
 | 11 | Chercher plus : 16 candidats, 40 pas, terme de distance | Aide le disque, pas la barrière. Le terme de distance est neutre. | disque 0,60 → **0,70** ; barrière 0,17 → 0,18 |
 | 12 | Proposer des contournements géométriques | Débloque la barrière, mais nuit au disque. | barrière 0,18 → **0,32** ; disque 0,70 → 0,61 |
-| 13 | Nouveaux obstacles et contournements filtrés | En cours (§6). | — |
-| 14 | Détecter le conflit entre la policy et la contrainte, ne le résoudre que là | Prévue (§6). | — |
+| 13 | Nouveaux obstacles ; contournements **filtrés** (gardés s'ils gagnent au moins 0,1 de score) | Le filtre supprime la perte sur le disque et garde les gains. **C'est la méthode finale.** | disque **0,73** ; barrière **0,32** ; barrière basse 0,24 → **0,32** ; piliers 0,39 ; U 0,15 |
+| 14 | Détecter le conflit (la policy veut traverser la zone) et ne le résoudre que là | Imaginer la policy libre et viser là où elle ressort aide la barrière, mais nuit au disque sans filtre. Un horizon plus long n'apporte rien. | barrière **0,35** (+0,18) ; disque 0,63 (−0,07) ; horizon long : +0,03, n.s., pour +55 % de calcul |
 
 ## 5. Résultats clés
 
@@ -248,7 +249,8 @@ Le score et le choix sont ceux de la variante simulateur.
 **3. Choisir ne suffit pas quand la policy ne propose jamais la bonne manœuvre.**
 - Sur la barrière, 77 % des échecs ne passent jamais de l'autre côté, et chercher plus ne change rien (+0).
 - Proposer explicitement des contournements fait passer la barrière de 0,18 à 0,32.
-- Sur le disque, en revanche, ces contournements remplacent de bons plans de la policy sur la foi de petits avantages prédits, et coûtent 0,08. D'où le filtre testé dans l'expérience 13.
+- Sur le disque, sans filtre, ces contournements remplacent de bons plans de la policy sur la foi de petits avantages prédits, et coûtent 0,08.
+- **Avec un filtre** (un contournement doit battre le meilleur plan de la policy de 0,1 de score), la perte disparaît (disque 0,73) et les gains restent : barrière 0,32, barrière basse +0,08.
 
 ![Barrière : l'agent reste plaqué de son côté](poster/poster_9_barrier.png)
 
@@ -268,22 +270,24 @@ Le score et le choix sont ceux de la variante simulateur.
 - **Le calcul :** la sélection coûte 5 à 14 fois plus qu'un plan seul (39 à 110 s par plan). La distiller dans la policy lèverait ce coût.
 - **Les contournements** sont géométriques et ne connaissent pas la tâche. Ils aident là où la policy est bloquée, mais nuisent là où elle se débrouille.
 
-**Expérience 13 (en cours, `job_exp13.sh`).**
-- **Trois nouveaux obstacles**, faits de plusieurs pièces (figure du §1) :
-  - **piliers :** 4 petits disques autour de la cible, soit un encombrement et des passages étroits ;
-  - **cul-de-sac :** un U de 3 murs autour de la cible, ouvert en haut, où il faut entrer par l'ouverture ;
-  - **barrière basse :** une longue barrière qui ne coupe pas la cible, mais que l'agent doit contourner pour suivre un bloc poussé de l'autre côté.
-- **Méthodes :** policy seule ; sélection à 16 candidats ; sélection avec contournements **filtrés**, c'est-à-dire gardés seulement s'ils battent le meilleur plan de la policy d'au moins 0,1.
-- **Contrôle du filtre :** on relance aussi le filtre sur le disque et la barrière, pour vérifier qu'il évite la perte sur le disque sans perdre le gain sur la barrière.
+**Ce que les expériences 13 et 14 ajoutent.**
+- **Le filtre suffit.** Garder un contournement seulement s'il bat nettement les plans de la policy supprime la perte sur le disque (0,61 → 0,73, contre 0,70 sans contournement) et conserve le gain sur la barrière (0,32).
+- **Détecter le conflit marche, mais il se déclenche trop souvent.**
+  - Sur la barrière, la policy libre imaginée donne le meilleur score (0,35), avec 58 épisodes gagnés pour 7 perdus. C'est aussi la seule variante qui réduit vraiment l'hésitation : dans les échecs, elle tombe de 19 % à 7 % des pas. Avec les contournements filtrés, P(SC) est le même (0,32), mais les échecs hésitent toujours autant (18 %).
+  - Sur le disque, en revanche, le détecteur se déclenche dans 66 % des épisodes. Sans filtre, les contournements choisis y font perdre 0,07 : 63 % des épisodes perdus en avaient suivi un.
+  - Sur le cadre, aucune variante ne change ni la réussite ni l'hésitation : la manœuvre qui manque, pousser depuis l'extérieur, reste interdite.
+- **Un horizon plus long ne sert à rien.** Le déclencher seulement en cas de conflit n'apporte aucun gain significatif (+0,03), pour 40 à 55 % de calcul en plus sur la barrière et le cadre.
+- **Les nouveaux obstacles.** Les contournements filtrés aident la barrière basse (+0,08, p = 5·10⁻⁴), mais pas les piliers ni le U (+0,02, n.s.). Dans le U, les échecs ont une couverture nulle : le bloc n'y entre jamais, et aucune manœuvre de l'agent seul n'y change rien.
 
-**Expérience 14 (prévue, `job_exp14.sh`) : détecter l'hésitation et ne chercher plus qu'à ce moment-là.**
-- **Constat.** Les échecs passent 16 à 25 % de leurs pas à hésiter près de la zone : l'agent bouge, n'avance pas, et le bloc reste immobile. Les succès n'y passent que 2 %, et la policy sans contrainte presque jamais. Dans 93 à 98 % de ces échecs, la policy libre traverse la zone ; sur le disque, l'hésitation commence au pas même où elle y entrerait (`hesitation.py`).
-- **Détecteur, gratuit.** Il y a *conflit* quand la projection doit déplacer le plan médian de plus de 5 px, autrement dit quand la policy veut passer par la zone. Le mode « résolution » se déclenche après deux conflits de suite, ou un conflit accompagné d'hésitation.
-- **Résolution, seulement quand le mode se déclenche :**
-  - un horizon d'anticipation allongé (72 pas au lieu de 40) ;
-  - la simulation de la policy **sans contrainte**, en imagination, avec le modèle du bloc. Les contournements visent l'endroit où elle ressortirait de la zone ;
-  - un engagement : le contournement choisi est suivi jusqu'au bout.
-- **Hypothèses.** L'hésitation dans les échecs est divisée par deux, la barrière atteint au moins 0,32 sans que le disque baisse, et le surcoût de calcul reste limité.
+**Expérience 15 (proposée, `job_exp15.sh`) : consolider.**
+- **A. Une seule méthode partout.** La méthode finale (16 candidats et contournements filtrés) est lancée sur le mur et les trois cadres, pour que le tableau final compare la même méthode sur toutes les contraintes.
+- **B. Le détecteur avec le filtre.** On combine les contournements ciblés de l'expérience 14 et le filtre de l'expérience 13 : le gain sur la barrière (0,35) reste-t-il, sans la perte sur le disque ? Testé sur le disque, la barrière, la barrière basse, les piliers et le U.
+- 27 tâches, environ 10 h.
+
+**Perspective : des sous-buts pour le bloc.** Pour le U et les cadres serrés, il faudrait déplacer le bloc vers une pose intermédiaire, ce que la policy, entraînée vers une cible fixe, ne fait jamais.
+- Un test rapide montre qu'on peut l'y amener. On déplace le repère de l'observation pour qu'un sous-but coïncide avec la cible, puis on ramène les actions dans le repère réel.
+- Pour un sous-but décalé de (−90, +40) px et 0,4 rad, 5 épisodes sur 6 amènent le bloc à moins de 13 px du sous-but. Pour un décalage plus grand, seulement 3 sur 6.
+- Des candidats « vers un sous-but » pourraient donc compléter les contournements de l'agent, à condition de savoir évaluer l'intérêt d'un sous-but au-delà de 40 pas.
 
 ## Reproductibilité
 
