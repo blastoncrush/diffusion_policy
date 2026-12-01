@@ -23,13 +23,11 @@ On impose à une policy **déjà entraînée** une contrainte spatiale qu'elle n
 - Elle est *virtuelle* : le bloc peut la traverser.
 - Elle n'est connue qu'au moment de l'inférence.
 
-![Les contraintes testées](poster/poster_11_constraints.png)
-
 **Le critère.** La métrique principale est **P(SC)**, la part des épisodes à la fois **réussis** (couverture de la cible ≥ 95 %) et **propres** (aucune violation). Les autres métriques sont au §3.
 
 ## 2. L'inférence, étape par étape
 
-![Une étape d'inférence](poster/poster_10_inference.png)
+![Une étape d'inférence](poster/poster_1_inference.png)
 
 | Étape | Diffusion Policy d'origine | Avec la contrainte | Code |
 |---|---|---|---|
@@ -78,15 +76,11 @@ On impose à une policy **déjà entraînée** une contrainte spatiale qu'elle n
 - **Second défaut :** elle agit sur les consignes, pas sur la trajectoire suivie. L'agent coupe les virages, et 54 % des épisodes entrent encore dans le disque alors que toutes les consignes en sont sorties.
 - Une fois l'étape ① en place, elle n'apporte plus rien de mesurable.
 
-![La guidance s'éteint](poster/poster_1_guidance_fade.png)
-
 **① Projection de la trajectoire exécutée (filtre de sûreté).**
 - Après le débruitage, quelques pas de Gauss-Newton sur les consignes A minimisent c(M·A + m_p·p₀ + m_v·v₀). Ils déplacent le moins possible les consignes qui mènent l'agent dans la zone.
 - Comme le modèle PD est exact, la trajectoire réelle respecte la contrainte : **0 violation**.
 - C'est l'idée d'un filtre de sûreté, comme les fonctions barrières de contrôle (Ames et al., 2019), SafeDiffuser (Xiao et al., 2023) ou la diffusion prédictive sous contraintes (Römer et al., 2024). Ici, elle est appliquée à la trajectoire *exécutée* plutôt qu'au plan.
 - **Son défaut :** elle garde l'intention du plan. Quand la stratégie de la policy passe par la zone, par exemple pour finir la tâche en poussant depuis le disque, l'agent s'arrête au bord, et la réussite chute de 0,67 à 0,48.
-
-![Le plan n'est pas la trajectoire](poster/poster_2_plan_vs_traj.png)
 
 **② Candidats.**
 - La policy est tirée K fois, avec des bruits initiaux différents. Chaque plan est projeté (étape ①).
@@ -112,8 +106,6 @@ On impose à une policy **déjà entraînée** une contrainte spatiale qu'elle n
 - Le candidat au meilleur score est exécuté. En cas d'égalité, le premier plan de la policy est gardé.
 - Dans l'expérience 13, un contournement doit en plus battre le meilleur plan de la policy d'au moins 0,1.
 - Cette sélection rejoint la commande prédictive par échantillonnage (MPPI, Williams et al., 2017) et le reclassement d'actions d'une policy générative par un critère externe (Nakamoto et al., 2024 ; Wang et al., 2024).
-
-![Proposer, prédire, choisir](poster/poster_3_selection.png)
 
 **Coût de calcul** (GPU P100, 25 épisodes en lot) :
 
@@ -236,7 +228,7 @@ Le score et le choix sont ceux de la variante simulateur.
 
 ## 5. Résultats clés
 
-![Réussite sans violation, par contrainte](poster/poster_5_results.png)
+![Réussite sans violation, par contrainte](poster/poster_2_results.png)
 
 **1. Garantir la contrainte est résolu.** La projection de la trajectoire exécutée donne 0 violation partout : plus de 5 000 épisodes, toutes formes de zone confondues. C'est une conséquence directe du modèle PD exact.
 
@@ -244,23 +236,19 @@ Le score et le choix sont ceux de la variante simulateur.
 - Sur le disque, le mur et le grand cadre, la sélection apprise ramène P(SC) près de la réussite sans contrainte : 0,70, 0,58 et 0,55, pour 0,67.
 - Le modèle appris rattrape le simulateur parfait en cherchant un peu plus : 16 candidats contre 8.
 
-![Chercher plus, proposer des contournements](poster/poster_8_search.png)
-
 **3. Choisir ne suffit pas quand la policy ne propose jamais la bonne manœuvre.**
 - Sur la barrière, 77 % des échecs ne passent jamais de l'autre côté, et chercher plus ne change rien (+0).
 - Proposer explicitement des contournements fait passer la barrière de 0,18 à 0,32.
 - Sur le disque, sans filtre, ces contournements remplacent de bons plans de la policy sur la foi de petits avantages prédits, et coûtent 0,08.
 - **Avec un filtre** (un contournement doit battre le meilleur plan de la policy de 0,1 de score), la perte disparaît (disque 0,73) et les gains restent : barrière 0,32, barrière basse +0,08.
 
-![Barrière : l'agent reste plaqué de son côté](poster/poster_9_barrier.png)
-
 **4. Certaines contraintes rendent la tâche impossible.**
 - Avec un cadre serré, finir la tâche demanderait de pousser le bloc depuis l'extérieur.
 - Les échecs ont une couverture nulle, et aucune méthode à l'inférence ne les récupère : 0,02 avec le cadre de 220 px.
 
-**Exemples.** Même condition initiale, policy seule à gauche, sélection apprise à droite. Animations : `poster/poster_7_*.gif`.
+**Exemples.** Même condition initiale, policy seule à gauche, méthode finale à droite.
 
-![Trajectoires](poster/poster_6_trajectories.png)
+![Trajectoires](poster/poster_3_trajectories.png)
 
 ## 6. Limites et suite
 

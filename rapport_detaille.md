@@ -725,8 +725,6 @@ Les tableaux sont écrits dans `stats_*.md`. Les résultats eux-mêmes (`data/gu
   - Un contournement prend plus que les 24 pas de l'horizon de sélection. Les candidats qui partent faire le détour n'améliorent pas la couverture dans la fenêtre. Ils sont donc à égalité avec ceux qui poussent contre la barrière, et le premier candidat l'emporte.
 - **Hypothèse testée ensuite (expérience 11) :** le critère de sélection, ou son horizon, empêche de choisir le détour.
 
-![Trajectoires : policy seule et sélection apprise](poster/poster_6_trajectories.png)
-
 ### 16.2 Expérience 11 : un meilleur critère, une recherche plus large
 
 **But.** Corriger la sélection apprise de deux façons (`job_exp11.sh`, mêmes graines, appariées avec la sélection de référence à 8 candidats sur 24 pas) :
@@ -751,10 +749,6 @@ Les tableaux sont écrits dans `stats_*.md`. Les résultats eux-mêmes (`data/gu
 - Les échecs ont la même couverture médiane (0,28) dans les quatre configurations.
 - Dans 77 % des échecs, l'agent ne passe jamais de l'autre côté de la barrière. Pendant les 100 derniers pas, il passe 66 % de son temps collé contre elle, à mi-vitesse.
 - **Conclusion :** le problème n'est ni le critère ni l'horizon. La policy ne *propose* jamais le contournement, et la sélection ne peut choisir que parmi ce qu'on lui propose. Le cadre serré pose le même problème, en pire : la manœuvre qui manque, pousser depuis l'extérieur, y est interdite.
-
-![Recherche plus large](poster/poster_8_search.png)
-
-![Diagnostic de la barrière](poster/poster_9_barrier.png)
 
 ### 16.3 Expérience 12 (protocole) : proposer les contournements
 
